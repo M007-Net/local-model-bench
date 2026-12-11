@@ -1,99 +1,162 @@
-import {_electron as electron} from 'playwright';
-import fs from 'node:fs';
-import path from 'node:path';
+import {_electron as electron,chromium} from 'playwright';
+import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
-// Drives the whole import path against real files: choose, preview, name, score, import, use, and remove. The
-// native file chooser is replaced in the main process, which is the only part a test cannot click.
-const root=process.cwd(),work=path.join(root,'work/custom-pack-qa'),dir=path.join(work,'data');
-fs.mkdirSync(dir,{recursive:true});
-const questions=path.join(work,'my-questions.csv');
-fs.writeFileSync(questions,'prompt,answer\n"What is 2 + 2?",4\n"A ledger shows $3, then $4. Total?",7\n"He said ""go"". How many words did he say?",2\n"Multiply six by seven.",42\n',
- 'utf8');
-const broken=path.join(work,'broken.json');
-fs.writeFileSync(broken,'[{"question":"missing its answer"}]','utf8');
-const app=await electron.launch({...(process.env.LMB_QA_EXE?{executablePath:process.env.LMB_QA_EXE}:{}),args:process.env.LMB_QA_EXE?[]:[root],env:{...process.env,LMB_DATA_DIR:dir},timeout:60000});
-const page=await app.firstWindow();page.setDefaultTimeout(15000);const errors=[];page.on('pageerror',e=>errors.push(e.message));
-const chooseFile=file=>app.evaluate(({dialog},filePath)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[filePath]});},file);
-const cancelChooser=()=>app.evaluate(({dialog})=>{dialog.showOpenDialog=async()=>({canceled:true,filePaths:[]});});
-const cards=()=>page.locator('.benchmark-card');
+import {createServer} from 'node:http';
+import {mkdtempSync} from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const chatRequests=[];
+const ids=['fixture-base','fixture-tuned','fixture-third'];
+const data=mkdtempSync(path.join(os.tmpdir(),'lmb-dataset-ui-'));
+const server=createServer(async(req,res)=>{
+ if(req.url==='/v1/models'){
+  res.setHeader('Content-Type','application/json');
+  res.end(JSON.stringify({data:ids.map(id=>({id}))}));
+  return;
+ }
+ if(req.url!=='/v1/chat/completions'){res.writeHead(404).end();return;}
+ const chunks=[];
+ for await(const part of req)chunks.push(part);
+ const input=JSON.parse(Buffer.concat(chunks));
+ const prompt=input.messages.at(-1).content;
+ if(prompt.includes('Final chat request'))chatRequests.push(input.messages);
+ const answer=typeof prompt==='string'&&prompt.includes('Scheduled job')&&input.model!=='fixture-base'?'Non-Attack':'Attack';
+ res.setHeader('Content-Type','text/event-stream');
+ for(const event of [
+  {choices:[{delta:{content:answer},finish_reason:null}]},
+  {choices:[{delta:{},finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:2,total_tokens:12},timings:{predicted_per_second:(ids.indexOf(input.model)+1)*25}},
+ ])res.write('data: '+JSON.stringify(event)+'\n\n');
+ res.end('data: [DONE]\n\n');
+});
+await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
+let app,browser,backend,page;
 try{
- await page.getByRole('heading',{name:'Choose models to benchmark'}).waitFor();
+ if(process.argv.includes('--web')){
+  const probe=createServer();
+  await new Promise(resolve=>probe.listen(0,'127.0.0.1',resolve));
+  const port=probe.address().port;
+  await new Promise(resolve=>probe.close(resolve));
+  const address='http://127.0.0.1:'+port;
+  const password='benchmark-ui-fixture';
+  backend=spawn(process.execPath,['dist-web/server.cjs'],{env:{...process.env,LMB_HOST:'127.0.0.1',LMB_PORT:String(port),LMB_WEB_TOKEN:password,LMB_DATA_DIR:data},windowsHide:true});
+  for(let i=0;i<80;i++){
+   if(backend.exitCode!==null)throw Error('Web benchmark app exited.');
+   if(await fetch(address+'/healthz').then(response=>response.ok).catch(()=>false))break;
+   await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  browser=await chromium.launch();
+  const context=await browser.newContext({viewport:{width:1440,height:1000}});
+  const login=await context.request.post(address+'/login',{form:{token:password},maxRedirects:0});
+  assert.equal(login.status(),303);
+  page=await context.newPage();
+  await page.goto(address);
+  await page.waitForFunction(()=>!!window.bench);
+ }else{
+  app=await electron.launch({args:[process.cwd()],env:{...process.env,LMB_DATA_DIR:data},timeout:20000});
+  page=await app.firstWindow();
+ }
+ page.setDefaultTimeout(12000);
+ const errors=[];
+ page.on('pageerror',error=>errors.push(error.message));
+ await page.evaluate(async port=>{
+  const settings=(await window.bench.snapshot()).settings;
+  await window.bench.saveSettings({...settings,provider:'openai',baseUrl:'http://127.0.0.1:'+port});
+ },server.address().port);
+ await page.reload();
  await page.locator('nav').getByRole('button',{name:'Benchmarks',exact:true}).click();
- await page.getByRole('heading',{name:'Try established tests, or your own.'}).waitFor();
- assert.equal(await cards().count(),3,'the three published packs are there to begin with');
-
- // A file that cannot be read is refused, and nothing is stored from it.
- const open=async()=>{await page.getByRole('button',{name:'Import a pack'}).click();await page.getByRole('dialog',{name:'Import a benchmark pack'}).waitFor();};
- await open();
- await chooseFile(broken);
- await page.getByRole('button',{name:'Choose a question file'}).click();
- await page.getByRole('alert').filter({hasText:'has no answer'}).waitFor();
- assert.ok(await page.getByRole('button',{name:'Import pack'}).isDisabled(),'nothing can be imported from a file that did not read');
-
- // Cancelling the chooser leaves the dialog exactly as it was.
- await cancelChooser();
- await page.getByRole('button',{name:'Choose a question file'}).click();
- assert.ok(await page.getByRole('button',{name:'Import pack'}).isDisabled());
-
- // A real file previews before anything is saved.
- await chooseFile(questions);
- await page.getByRole('button',{name:'Choose a question file'}).click();
- await page.getByText('my-questions.csv · 4 questions').waitFor();
- const preview=page.getByRole('dialog',{name:'Import a benchmark pack'});
- assert.ok((await preview.innerText()).includes('A ledger shows $3, then $4. Total?'),'a quoted comma must survive the CSV reader');
- assert.ok((await preview.innerText()).includes('He said "go". How many words did he say?'),'a doubled quote must survive it too');
- assert.equal(await page.getByLabel('How to score an answer').inputValue(),'final-number','all-numeric answers suggest final-number scoring');
- await page.screenshot({path:path.join(work,'import-preview.png'),fullPage:true});
-
- // The appended instruction is shown as part of the request that will actually be sent.
- await preview.locator('summary').filter({hasText:'What one request will actually contain'}).click();
- const shown=await preview.locator('pre').innerText();
- assert.ok(shown.includes('What is 2 + 2?')&&shown.includes('own line'),'the request preview shows the question and what is appended');
- await page.getByLabel('Pack name').fill('QA arithmetic set');
- await page.getByRole('button',{name:'Import pack'}).click();
- await page.getByRole('dialog',{name:'Import a benchmark pack'}).waitFor({state:'hidden'});
- await page.getByRole('status').filter({hasText:'Imported QA arithmetic set: 4 questions'}).waitFor();
-
- // It is now a pack like any other, and it is stored rather than held in the window.
- assert.equal(await cards().count(),4);
- const imported=cards().filter({hasText:'QA arithmetic set'});
- assert.ok((await imported.innerText()).includes('Imported'));
- assert.ok((await imported.innerText()).includes('4 available questions'));
- const snap=await page.evaluate(()=>window.bench.snapshot());
- const stored=snap.packs.find(p=>p.name==='QA arithmetic set');
- assert.ok(stored&&stored.custom&&stored.id.startsWith('custom-'),'the pack is in the snapshot as a custom pack');
- assert.equal(stored.count,4);
- assert.ok(/^[a-f0-9]{64}$/.test(stored.datasetHash),'an imported pack gets a question fingerprint like a published one');
-
- // Its meaning panel describes what was imported instead of inventing a claim about it.
- const meaning=page.locator('.benchmark-meaning');
- assert.ok((await meaning.innerText()).includes('Your own questions'));
- assert.ok((await meaning.innerText()).includes('not a published benchmark'));
- assert.ok((await meaning.innerText()).includes('my-questions.csv'));
-
- // Question counts never offer more questions than the file holds.
- const counts=await page.getByLabel('Questions per model').locator('option').allInnerTexts();
- assert.deepEqual(counts,['All 4 available'],'a four-question pack cannot be run for ten questions');
- await page.screenshot({path:path.join(work,'imported-pack.png'),fullPage:true});
-
- // Using it configures a real run against the imported questions.
- await page.getByRole('button',{name:'Use QA arithmetic set'}).click();
+ await page.getByRole('button',{name:'Import dataset',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'Import dataset'});
+ await dialog.getByRole('button',{name:'Paste data'}).click();
+ await dialog.getByLabel('Paste CSV, TSV, JSON, or JSONL').fill('prompt\tanswer\nFour minus one\t3');
+ await dialog.getByRole('button',{name:'Preview pasted data'}).click();
+ await dialog.getByRole('table').waitFor();
+ assert.equal(await dialog.getByLabel('Scoring',{exact:true}).inputValue(),'final-number');
+ await dialog.locator('input[type=file]').setInputFiles({
+  name:'alerts.csv',mimeType:'text/csv',buffer:Buffer.from('Alert text,Label,Domain\nLogin spike,Attack,identity\nScheduled job,Non-Attack,automation\n'),
+ });
+ await dialog.getByLabel('Prompt',{exact:true}).selectOption('Alert text');
+ await dialog.getByRole('table').waitFor();
+ assert.equal(await dialog.getByLabel('Scoring',{exact:true}).inputValue(),'classification');
+ await dialog.getByText('Track dataset source and split',{exact:true}).click();
+ await dialog.getByLabel('Dataset split',{exact:true}).fill('validation');
+ await dialog.getByLabel('Source revision or commit').fill('fixture-v1');
+ await dialog.getByRole('button',{name:'Save and configure run'}).click();
  await page.getByRole('heading',{name:'Configure a benchmark'}).waitFor();
- await page.getByRole('heading',{name:'QA arithmetic set',exact:true}).waitFor();
- await page.getByText('4 questions · seed 42').waitFor();
- assert.equal(await page.locator('.run-fieldset').getByLabel('Run name').inputValue(),'QA arithmetic set · 4 questions');
+ for(const id of ids)await page.getByRole('checkbox',{name:new RegExp(id)}).check();
+ await page.getByText('Compare Unsloth checkpoints',{exact:true}).click();
+ await page.getByRole('button',{name:'Find local checkpoints'}).click();
+ await page.getByText(/checkpoints found\./).waitFor();
+ const picker=page.locator('details').filter({has:page.getByRole('button',{name:'Find local checkpoints'})});
+ await picker.getByLabel(ids[0],{exact:true}).selectOption('@base');
+ const options=await picker.getByLabel(ids[1],{exact:true}).locator('option').evaluateAll(nodes=>nodes.map(n=>n.value).filter(id=>id.includes('/checkpoint-')));
+ const pair=options.filter(id=>id.split('/')[0]===options[0]?.split('/')[0]).slice(0,2);
+ for(const [i,id] of pair.entries())await picker.getByLabel(ids[i+1],{exact:true}).selectOption(id);
 
- // Removing it leaves the published packs alone and cannot touch a saved run's own copy of the questions.
+ await page.getByRole('button',{name:'Start benchmark',exact:true}).click();
+ await waitForSavedRun(page,name=>name.startsWith('alerts'));
+ await page.locator('nav').getByRole('button',{name:'Results',exact:true}).click();
+ const dashboard=page.getByRole('region',{name:'Benchmark dashboard'});
+ await dashboard.getByRole('heading',{name:'Benchmark accuracy',exact:true}).waitFor();
+ assert.equal(await dashboard.locator('.bench-bar').count(),6);
+ await dashboard.getByText('50.0%',{exact:true}).waitFor();
+ assert.equal(await dashboard.getByText('100.0%',{exact:true}).count(),2);
+ await dashboard.getByText('75.0 tok/s',{exact:true}).waitFor();
+ const first=await page.evaluate(async()=>{
+  const s=await window.bench.snapshot();
+  return window.bench.getRun(s.runs.find(r=>r.config.name.startsWith('alerts')).id);
+ });
+ assert.equal(first.checkpointRecords[ids[0]],'base');
+ for(const [i,id] of pair.entries())assert.equal(first.checkpointRecords[ids[i+1]].id,id);
+ assert.equal(first.datasetRecord.split,'validation');
+ assert.equal(first.datasetRecord.revision,'fixture-v1');
+ assert.equal(first.datasetRecord.mapping.prompt,'Alert text');
+ assert.match(first.datasetRecord.rawFileHash,/^[a-f0-9]{64}$/);
+ assert.equal(first.samples.filter(sample=>!sample.warmup).length,6);
+ for(const [name,count] of [['Same dataset',2],['Different sample',1]]){
+  await page.evaluate(async({config,name,count})=>window.bench.startRun({...config,name,modelKeys:[config.modelKeys[0]],benchmark:{...config.benchmark,count}}),{config:first.config,name,count});
+  await waitForSavedRun(page,savedName=>savedName===name);
+ }
+ const saved=await page.evaluate(async()=>(await window.bench.snapshot()).runs);
+ const runPicker=page.getByLabel('Saved run',{exact:true});
+ await runPicker.selectOption(first.id);
+ await dashboard.getByLabel('Compare with a saved run').selectOption(saved.find(run=>run.config.name==='Same dataset').id);
+ await dashboard.getByText(/same questions and scoring rules/i).waitFor();
+ await dashboard.getByLabel('Add another saved run').selectOption(saved.find(run=>run.config.name==='Different sample').id);
+ await dashboard.getByText(/different questions or scoring rules/i).waitFor();
+ assert.equal(await dashboard.locator('.bench-bar').count(),10);
+ await dashboard.getByText('Paired changes across saved runs',{exact:true}).click();
+ await dashboard.getByText(/2 tied across 2 matched attempts/).waitFor();
+ await dashboard.getByText('Questions or scoring rules differ.',{exact:true}).waitFor();
  await page.locator('nav').getByRole('button',{name:'Benchmarks',exact:true}).click();
- await cards().filter({hasText:'QA arithmetic set'}).click();
- await page.getByRole('button',{name:'Remove this imported pack'}).click();
- await page.getByRole('button',{name:'Remove QA arithmetic set'}).click();
- await page.getByRole('status').filter({hasText:'Imported pack removed'}).waitFor();
- assert.equal(await cards().count(),3);
- assert.equal((await page.evaluate(()=>window.bench.snapshot())).packs.length,3);
- await assert.rejects(page.evaluate(()=>window.bench.deletePack('gsm8k')),/Published benchmarks/,'a published pack cannot be deleted');
- assert.equal((await page.evaluate(()=>window.bench.snapshot())).packs.length,3);
-
+ await page.getByRole('button',{name:'Import dataset',exact:true}).click();
+ const messages=[{role:'system',content:'Apply the policy.'},{role:'user',content:'Earlier question'},{role:'assistant',content:'Earlier answer'},{role:'user',content:'Final chat request'},{role:'assistant',content:'HELD-OUT-REFERENCE'}];
+ await dialog.locator('input[type=file]').setInputFiles({name:'chat-fixture.jsonl',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({messages}))});
+ await dialog.getByText(/chat roles are preserved/i).waitFor();
+ await dialog.getByRole('button',{name:'Save and configure run'}).click();
+ await page.getByRole('button',{name:'Start benchmark',exact:true}).click();
+ await waitForSavedRun(page,name=>name.startsWith('chat fixture'));
+ assert.ok(chatRequests.length);
+ for(const sent of chatRequests)assert.deepEqual(sent,messages.slice(0,-1));
+ await page.locator('nav').getByRole('button',{name:'Results',exact:true}).click();
+ if(process.env.LMB_QA_SCREENSHOT)await dashboard.screenshot({path:process.env.LMB_QA_SCREENSHOT});
  assert.deepEqual(errors,[]);
- console.log('Custom packs: bad files refused, CSV quoting preserved, preview before saving, scoring suggested, imported pack stored, described, run-configurable, count-capped, and removable without touching the published ones.');
-}finally{await app.close();}
+ console.log('Dataset import, three models, three saved runs, and dashboard coverage passed.');
+}catch(error){
+ if(page)console.error((await page.locator('body').innerText().catch(()=>'' )).slice(-3500));
+ throw error;
+}finally{
+ await app?.close();
+ await browser?.close();
+ backend?.kill();
+ await new Promise(resolve=>server.close(resolve));
+}
+
+async function waitForSavedRun(page,matches){
+ for(let attempt=0;attempt<100;attempt++){
+  const snapshot=await page.evaluate(()=>window.bench.snapshot());
+  if(!snapshot.progress&&snapshot.runs.some(run=>matches(run.config.name)&&run.status==='completed'))return;
+  await new Promise(resolve=>setTimeout(resolve,100));
+ }
+ throw Error('Timed out waiting for a completed, saved benchmark.');
+}

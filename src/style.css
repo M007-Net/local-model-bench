@@ -216,3 +216,58 @@ button{min-height:36px;transition:background .15s,border-color .15s,box-shadow .
 /* Harness evaluation shares the existing panel, field, table and tile design. */
 .harness-fieldset{border:0;padding:0;margin:0;min-width:0}.harness-fieldset .field>label{display:flex;align-items:center;gap:8px;font-size:13px}.harness-fieldset input[type=checkbox]{width:auto}.harness-scroll{overflow-x:auto}.harness-charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:24px;margin:24px 0}.harness-bar{display:grid;gap:5px;margin:12px 0;font-size:12px;overflow-wrap:anywhere}.harness-bar meter{width:100%;height:18px}.harness-outcome{font-size:11px;margin:3px}.harness-outcome.success{color:#52d9a0}.harness-outcome.error,.harness-outcome.timeout,.harness-outcome.failure{color:#f4626f}.harness-panel pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto}.harness-panel progress{width:100%}
 .harness-fieldset .field[role=group]{max-height:260px;overflow:auto}.harness-bar .unavailable{color:#9fb0b6}
+.model-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); }
+.model-card { min-width: 0; }
+.model-tags, .model-footer { flex-wrap: wrap; }
+.parameter-summary { color: #c4d7bf; font-size: 13px; margin: 6px 0; }
+.selection-list label span, .comparison-models label span { min-width: 0; overflow-wrap: anywhere; }
+.comparison-models > div { flex-wrap: wrap; }
+
+/* Benchmark dashboard and dataset importer */
+.bench-dashboard,.dataset-modal{--bench-panel:#181c24;--bench-border:#343b48;--bench-muted:#a0adbf;--bench-text:#e5ebf5}
+.bench-dashboard{color:var(--bench-text);display:grid;gap:12px;min-width:0;margin-bottom:24px}
+.bench-dash-header,.bench-dash-toolbar{display:flex;align-items:end;flex-wrap:wrap;gap:12px 20px}
+.bench-dash-header{justify-content:space-between}
+.bench-dash-header h2,.bench-dash-panel h3{margin:0}
+.bench-dash-header p,.bench-dash-panel .hint{color:var(--bench-muted);margin:.5rem 0 0}
+.bench-dash-toolbar .field,.bench-dash-header .field{margin:0;flex:0 1 350px}
+.bench-dash-toolbar select,.bench-dash-header select,.dataset-modal :is(select,textarea,input:not([type=file])){background:#121620;border-color:var(--bench-border)}
+.bench-dash-panel{background:var(--bench-panel);border:1px solid var(--bench-border);border-radius:6px;padding:15px 16px;min-width:0}
+.bench-dash-panel h3{font-size:14px;font-weight:650}
+.bench-dash-panel table{margin-top:10px}
+.bench-dash-panel th{background:#202632;color:#bbc6d7}
+.bench-dash-panel :is(th,td){padding:9px 10px;border-color:#303745}
+.bench-dash-panel :is(td,th):first-child{min-width:10rem}
+.bench-dash-panel caption,.dataset-preview caption{text-align:left;font-weight:600;padding:0 0 8px;color:var(--bench-muted)}
+.bench-dash-details{margin:0}
+.bench-dash-details>summary{font-size:13px;font-weight:600;color:var(--bench-text);padding:0}
+.bench-dash-details>section{margin-top:18px}
+.bench-dash-details .benchmark-meaning{position:static;background:transparent;border:0;padding:0;margin:0}
+.bench-comparison-note{margin:0;padding:9px 11px;border-left:2px solid #e2b572;background:#23232a;color:#e5c695;font-size:12px}
+.bench-metric-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.bench-bars{display:grid;gap:11px;padding-top:14px}
+.bench-bar{display:grid;gap:5px 10px;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"label value" "bar bar";font-size:12px}
+.bench-bar>span{grid-area:label;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bench-bar>strong{grid-area:value;font-variant-numeric:tabular-nums}
+.bench-bar-track{grid-area:bar;height:5px;border-radius:2px;background:#2a3140;overflow:hidden}
+.bench-bar-track>i{display:block;height:100%;border-radius:2px}
+.bench-series-dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:7px}
+.benchmark-counts{margin:-9px 0 17px}
+.benchmark-counts button{padding:5px 9px}
+.benchmark-counts button[aria-pressed=true]{border-color:#75a4ea;background:#28384f;color:#e0eaff}
+.dataset-modal{background:#191e27;border-color:var(--bench-border)}
+.dataset-modal .modal-header{position:static;height:auto;background:transparent}
+.dataset-drop{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:15px;border:1px dashed #59697f;border-radius:6px;background:#151a23}
+.dataset-drop.dragging{border-color:#8ab4fd;background:#22324d}
+.dataset-drop>div{flex:1 1 150px;display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.dataset-drop>svg{color:#9cbcf4}
+.dataset-drop small{color:var(--bench-muted)}
+.dataset-paste{margin:12px 0}
+.dataset-mapping{margin-top:14px}
+.dataset-modal .field{gap:5px}
+.dataset-advanced{margin:0 0 14px;border-top:1px solid var(--bench-border)}
+.dataset-preview{border:1px solid var(--bench-border);border-radius:6px;padding:10px 12px}
+.dataset-preview th{background:#212939}
+.dataset-preview td{white-space:normal;overflow-wrap:anywhere;max-width:370px;padding:9px}
+@media(max-width:900px){.bench-metric-grid{grid-template-columns:1fr}}
+@media(max-width:650px){.dataset-modal .form-grid{grid-template-columns:1fr}.dataset-modal .modal-footer{flex-wrap:wrap}}

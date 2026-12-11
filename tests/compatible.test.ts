@@ -112,3 +112,18 @@ test('external or remote providers cannot launch local LM Studio management',()=
  assert.throws(()=>resolveLms({...defaultSettings,baseUrl:'https://server.example'}),/loopback LM Studio/);
  assert.throws(()=>validateSettings({...defaultSettings,provider:'invalid'} as any),/provider|settings/i);
 });
+
+test('compatible and managed multi-turn requests send prior roles and withhold the reference',async t=>{
+ const prefix=[{role:'system',content:'Use the rubric.'},{role:'user',content:'Earlier?'},{role:'assistant',content:'Earlier answer.'}] as const;
+ const calls:unknown[]=[];
+ t.mock.method(globalThis,'fetch',async(url:any,init:any)=>{
+  const body=JSON.parse(init.body);calls.push(body.messages);
+  assert.ok(String(url).endsWith('/v1/chat/completions'));
+  return sse([{choices:[{index:0,delta:{content:'Done'},finish_reason:'stop'}]}]);
+ });
+ for(const provider of ['openai','lmstudio'] as const){
+  const result=await infer({...settings,provider},'served','Final?',48,0,'default',new AbortController().signal,undefined,undefined,[...prefix]);
+  assert.equal(result.status,'completed',result.error);
+ }
+ assert.deepEqual(calls,Array(2).fill([...prefix,{role:'user',content:'Final?'}]));
+});

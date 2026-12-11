@@ -4,6 +4,7 @@ import {isManagedEndpoint,canManageLocally,validateUrl,endpointIdentity} from '.
 import { app, BrowserWindow, ipcMain, dialog, clipboard, safeStorage, shell } from './platform';
 import {isWeb,publish,startWebPanel} from './platform';
 import { Worker } from 'node:worker_threads';
+import {scanCheckpoints,type Checkpoint} from './checkpoints';
 import { mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -33,7 +34,7 @@ import { defaultAgenticConfig, validateAgenticConfig, validateAgenticRun } from 
 import type { AgenticEvent } from './agentic-engine';
 import { agenticReport, agenticText } from './agentic-export';
 import {builtInPacks,describePack,selectBenchmark} from '../src/benchmarks';
-import {buildPack,maxPackBytes,packExtensions,parsePackFile,suggestScoring,type PackDraft,type PackItem} from '../src/benchmark-import';
+import {buildPack,maxPackBytes,packExtensions,parsePackFile,suggestScoring,mapPackRows,readPackRows,type DatasetInput,type PackFields,type PackDraft,type PackItem} from '../src/benchmark-import';
 import {readFileSync,statSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {HARNESS_PROTOCOL,validateHarnessConfig,validateHarnessModels,selectHarnessTasks,type HarnessConfig,type HarnessRun,type HarnessProgress} from '../src/harness';
@@ -66,7 +67,7 @@ async function newHarnessRun(raw:HarnessConfig){
 
 // Pooling every run re-reads every saved response, so the result is held until a run, a grade, or a saved
 // model correction actually changes it.
-let historyCache:{fingerprint:string;rows:ReturnType<typeof historyRows>}|null=null;
+const historyCache=new Map<string,{fingerprint:string;rows:ReturnType<typeof historyRows>}>();
 let updateState:UpdateState={phase:'idle',info:null,received:0,total:0,file:'',sha256:'',verified:false,error:'',checked:'',current:''};
 let updateBusy=false;
 const clientEnvironment=()=>({platform:os.platform(),release:os.release(),architecture:os.arch(),cpu:os.cpus()[0]?.model?.trim()??null,logicalCpus:os.cpus().length,availableParallelism:os.availableParallelism?.()??os.cpus().length,totalMemoryBytes:os.totalmem(),node:process.versions.node,electron:process.versions.electron,appVersion:app.getVersion()});
@@ -135,7 +136,7 @@ function notifyAgentic(){if(isWeb)publish('agenticProgress',agenticProgress);els
 const allPacks=()=>[...builtInPacks,...store.packs()];
 // A chosen file is parsed and held here until you confirm the name and scoring, so nothing is stored from a
 // file you only looked at, and the questions do not cross the boundary twice.
-let pendingPack:{items:PackItem[];fileName:string}|null=null;
+let pendingPack:{items:PackItem[];fileName:string;rawFileHash:string}|null=null;
 // A benchmark and an agent sweep both load a model instance and saturate the machine, so only one
 // may ever run. Every place that needs to know about work in progress goes through `busyWorkers`
 // rather than each enumerating the worker variables for itself.
@@ -211,7 +212,14 @@ async function newRun(config:RunConfig,retries?:Sample[],source?:Run){
  const tests=source?.tests??contextWorkloads([...(config.mode!=='quality'?config.performanceLengths.map(performanceTest):[]),...(config.mode!=='performance'?(config.benchmark?selectBenchmark(config.benchmark,allPacks()):store.tests().filter(t=>config.testIds.includes(t.id))):[]),...(config.vision==='on'?visionTests():[])],config);
  if(!tests.length)throw Error('Select at least one available test.');if(config.mode!=='performance'&&!source&&!config.benchmark&&config.testIds.some(id=>!tests.some(t=>t.id===id)))throw Error('A selected test was deleted. Refresh your selection.');
  const now=new Date().toISOString();let runtime='Configured on endpoint server';try{if(canManageLocally(settings()))runtime=await cli(settings(),['runtime','ls']);}catch{}
- const run:Run={id:randomUUID(),created:now,updated:now,status:'running',config:{...config,name:config.name.trim()||new Date().toLocaleString()},tests,modelInfo:Object.fromEntries(models.filter(m=>config.modelKeys.includes(m.key)).map(model=>[model.key,{model}])),environment:{platform:os.platform(),release:os.release(),architecture:os.arch(),cpu:os.cpus()[0]?.model,logicalCpus:os.cpus().length,totalMemory:os.totalmem(),node:process.versions.node,electron:process.versions.electron,appVersion:app.getVersion(),provider:settings().provider??'lmstudio',serverSettings:isManagedEndpoint(settings())?'Managed LM Studio instance':'Server owns context, cache, GPU and model lifetime',runtime,endpoint:settings().baseUrl,judgePrompt:settings().judgePrompt,cachePolicy:config.reasoningComparison?'Identical benchmark prompts across all settings and repeats; endpoint prefix caching may occur.':'Fresh state, deterministic leading variants; prefix caching cannot be fully disabled through this API.',...(config.reasoningComparison?{reasoningComparison:{protocol:'paired identical questions; rotated setting order across repeats; concurrency one; temperature zero; objective final-answer checks; no judge',unlimited:config.reasoningComparison.unlimitedPolicy==='unbounded'?'No app thinking, output-token, or request-time cap; context shifts preserve the question.':'Legacy: shared total-output and timeout limits apply',stopAfterConsecutiveMisses:config.reasoningComparison.stopAfterConsecutiveMisses??null}}:{}),vision:{requested:config.vision??'auto',projectorToggle,note:noProjectorToggleNote}},logs:[],samples:[],waves:[]};
+ const datasetRecord=source?source.datasetRecord:config.benchmark?allPacks().find(pack=>pack.id===config.benchmark!.packId)?.tracking:undefined;
+ const assignments=Object.entries(config.checkpointLinks??{}).filter(([key,id])=>config.modelKeys.includes(key)&&id);
+ const checkpointRecords:Record<string,Checkpoint|'base'>=Object.create(null);
+ if(!source&&assignments.length){
+  const available=await scanCheckpoints();
+  for(const [key,id] of assignments){const entry=id==='@base'?'base':available.find(c=>c.id===id);if(!entry)throw Error('Checkpoint is unavailable. Refresh the checkpoint picker for '+key);checkpointRecords[key]=entry;}
+ }
+ const run:Run={checkpointRecords:source?source.checkpointRecords:checkpointRecords,datasetRecord,id:randomUUID(),created:now,updated:now,status:'running',config:{...config,name:config.name.trim()||new Date().toLocaleString()},tests,modelInfo:Object.fromEntries(models.filter(m=>config.modelKeys.includes(m.key)).map(model=>[model.key,{model}])),environment:{platform:os.platform(),release:os.release(),architecture:os.arch(),cpu:os.cpus()[0]?.model,logicalCpus:os.cpus().length,totalMemory:os.totalmem(),node:process.versions.node,electron:process.versions.electron,appVersion:app.getVersion(),provider:settings().provider??'lmstudio',serverSettings:isManagedEndpoint(settings())?'Managed LM Studio instance':'Server owns context, cache, GPU and model lifetime',runtime,endpoint:settings().baseUrl,judgePrompt:settings().judgePrompt,cachePolicy:config.reasoningComparison?'Identical benchmark prompts across all settings and repeats; endpoint prefix caching may occur.':'Fresh state, deterministic leading variants; prefix caching cannot be fully disabled through this API.',...(config.reasoningComparison?{reasoningComparison:{protocol:'paired identical questions; rotated setting order across repeats; concurrency one; temperature zero; objective final-answer checks; no judge',unlimited:config.reasoningComparison.unlimitedPolicy==='unbounded'?'No app thinking, output-token, or request-time cap; context shifts preserve the question.':'Legacy: shared total-output and timeout limits apply',stopAfterConsecutiveMisses:config.reasoningComparison.stopAfterConsecutiveMisses??null}}:{}),vision:{requested:config.vision??'auto',projectorToggle,note:noProjectorToggleNote}},logs:[],samples:[],waves:[]};
  refreshStructuredEnvironment(run);
  if(retries)run.logs.push(`Retry of ${source?.id}. Only failed/cancelled requests are retried with exact original prompts. Partial waves use the actual retried request count; compare separately.`);
  return launch(run,retries);
@@ -266,6 +274,7 @@ if(locked)app.whenReady().then(()=>{
  });
  handle('modelProfiles',()=>store.profiles());
  handle('saveModelProfile',(key,profile)=>store.saveProfile(key,profile));
+ handle('checkpoints',()=>scanCheckpoints());
  handle('models',()=>listModels(settings()));
  // The installed llama.cpp builds, so a run can name the one it wants. On an AMD card the ROCm
  // and Vulkan builds can differ by a large factor on prompt processing, and which one produced a
@@ -293,16 +302,28 @@ if(locked)app.whenReady().then(()=>{
   if(chosen.canceled||!chosen.filePaths[0])return null;
   const file=chosen.filePaths[0];
   if(statSync(file).size>maxPackBytes)throw Error(`That file is larger than ${Math.round(maxPackBytes/1048576)} MB.`);
-  const items=parsePackFile(readFileSync(file,'utf8'),path.basename(file));
-  pendingPack={items,fileName:path.basename(file)};
+  const bytes=readFileSync(file);
+  const items=parsePackFile(bytes.toString('utf8'),path.basename(file));
+  pendingPack={items,fileName:path.basename(file),rawFileHash:createHash('sha256').update(bytes).digest('hex')};
   return {fileName:pendingPack.fileName,count:items.length,samples:items.slice(0,3),
    suggestedName:path.basename(file).replace(/\.[^.]+$/,'').replace(/[_-]+/g,' ').trim().slice(0,80)||'Imported questions',
    suggestedScoring:suggestScoring(items),allNumeric:suggestScoring(items)==='final-number'};
  });
+ handle('importDataset',(input:DatasetInput,fields:PackFields,draft:PackDraft)=>{
+  assertIdle();
+  if(typeof input?.text!=='string'||typeof input.name!=='string'||!input.name||input.name.length>255||!fields)throw Error('Choose a valid dataset file.');
+  const bytes=Buffer.from(input.text,'utf8');
+  if(bytes.length>maxPackBytes)throw Error('The dataset exceeds the 25 MiB import limit.');
+  const fileName=path.basename(input.name);
+  const pack=buildPack(draft,mapPackRows(readPackRows(input.text,fileName),fields),fileName,
+   text=>createHash('sha256').update(text).digest('hex'),new Date().toISOString(),createHash('sha256').update(bytes).digest('hex'),fields);
+  store.savePack(pack);
+  return describePack(pack);
+ });
  handle('importPack',(draft:PackDraft)=>{
   assertIdle();
   if(!pendingPack)throw Error('Choose a question file first.');
-  const pack=buildPack(draft,pendingPack.items,pendingPack.fileName,text=>createHash('sha256').update(text).digest('hex'),new Date().toISOString());
+  const pack=buildPack(draft,pendingPack.items,pendingPack.fileName,text=>createHash('sha256').update(text).digest('hex'),new Date().toISOString(),pendingPack.rawFileHash);
   if(builtInPacks.some(p=>p.id===pack.id))throw Error('That pack id is already used by a published benchmark.');
   store.savePack(pack);pendingPack=null;
   return describePack(pack);
@@ -337,7 +358,20 @@ if(locked)app.whenReady().then(()=>{
    writeFileSync(temp,text,'utf8');renameSync(temp,target.filePath);
   }catch(e){rmSync(temp,{force:true});throw Error(`Could not write ${target.filePath}: ${(e as Error).message}`);}
   return target.filePath;});
- handle('history',()=>{const list=store.list(),profiles=store.profiles();const fingerprint=JSON.stringify([list.map(r=>[r.id,r.updated,r.sampleCount]),profiles]);if(historyCache?.fingerprint!==fingerprint)historyCache={fingerprint,rows:historyRows(list.map(r=>store.getRun(r.id)),profiles)};return historyCache.rows;});
+ handle('history',()=>{
+  const list=store.historyVersions(),profiles=store.profiles(),profileVersion=JSON.stringify(profiles);
+  const ids=new Set(list.map(run=>run.id));
+  for(const key of historyCache.keys())if(!ids.has(key))historyCache.delete(key);
+  return list.flatMap(run=>{
+   const fingerprint=JSON.stringify([run.updated,run.sampleCount,run.status,profileVersion]);
+   let hit=historyCache.get(run.id);
+   if(hit?.fingerprint!==fingerprint){
+    hit={fingerprint,rows:historyRows([store.getRun(run.id)],profiles)};
+    historyCache.set(run.id,hit);
+   }
+   return hit.rows;
+  });
+ });
  handle('updateState',()=>updateState);
  handle('checkUpdate',()=>checkForUpdate(true));
  handle('downloadUpdate',async()=>{

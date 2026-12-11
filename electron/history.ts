@@ -12,7 +12,7 @@ import {calibrationFor} from '../src/prefill';
 // hold several depths, and pooling them would average a setting against itself.
 const groupKey=(s:Pick<Sample,'modelKey'|'testId'|'concurrency'> & {mtpPMin?:number|null;reasoningSettingId?:string|null;reasoningSetting?:Sample['reasoningSetting']|null},depth:number|null)=>JSON.stringify([s.modelKey,s.testId,s.concurrency,depth,s.mtpPMin??null,s.reasoningSetting?.id??s.reasoningSettingId??null]);
 export function historyRows(runs:Run[],saved:Record<string,ModelProfile>):HistoryRow[]{
- return runs.flatMap(run=>{
+ return runs.filter(run=>!run.config.retryOf||!run.tests.some(test=>test.benchmark)).flatMap(run=>{
   const profiles=profilesFor(run,[],saved);
   // One run is one engine, so this is resolved once per run rather than per measurement.
   const backend=backendOf(run);
@@ -37,7 +37,7 @@ export function historyRows(runs:Run[],saved:Record<string,ModelProfile>):Histor
     cacheK:run.config.cacheK??'unknown',cacheV:run.config.cacheV??'unknown',flashAttention:run.config.flashAttention??'unknown',gpu:run.config.gpu,reasoning:r.reasoningSettingLabel??run.config.reasoning,temperature:run.config.temperature,contextLength:run.config.contextLength,
     maxTokens:run.config.maxTokens,waves:run.config.waves,
     completed:ok.length,durationsMs:ok.map(s=>s.metrics.durationMs).filter(n=>Number.isFinite(n)),
-    objectiveCount:r.reasoningSettingId?samples.length:ok.filter(s=>s.objective.score!==null).length,
+    objectiveCount:r.objectiveDenominator,
     localJudgeCount:graded('local'),externalJudgeCount:graded('external')};
   });
  });

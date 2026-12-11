@@ -1,3 +1,4 @@
+import {parameterSummary,inferProfile} from './model-profile';
 import type {Model} from './types';
 
 export const sortOptions = {
@@ -7,6 +8,7 @@ export const sortOptions = {
   quant: 'Quantization · A–Z',
   'size-asc': 'File size · smallest first',
   'size-desc': 'File size · largest first',
+  parameters: 'Total parameters - largest first',
   context: 'Context · largest first',
   loaded: 'Loaded models first',
 } as const;
@@ -30,7 +32,7 @@ export function libraryOptions(models:Model[],value:(m:Model)=>string){
 export function visibleModels(models:Model[],view:LibraryView):Model[]{
   const terms=view.search.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
   const filtered=models.filter(m=>{
-    const haystack=[m.display_name,m.key,quantName(m),publisherName(m),m.architecture,m.format].join(' ').toLocaleLowerCase();
+    const haystack=[m.display_name,m.key,quantName(m),publisherName(m),m.architecture,m.format,m.params_string,parameterSummary(m)].join(' ').toLocaleLowerCase();
     return terms.every(term=>haystack.includes(term))
       && (!view.vision || (view.vision==='yes'?m.capabilities?.vision===true:view.vision==='no'?m.capabilities?.vision===false:m.capabilities?.vision===undefined))
       && (!view.mtp || (view.mtp==='yes'?m.nativeMtp?.supported===true:view.mtp==='no'?m.nativeMtp?.supported===false:m.nativeMtp?.supported==null))
@@ -49,6 +51,7 @@ export function visibleModels(models:Model[],view:LibraryView):Model[]{
       case 'vision':order=(b.capabilities?.vision===true?2:b.capabilities?.vision===false?1:0)-(a.capabilities?.vision===true?2:a.capabilities?.vision===false?1:0);break;
       case 'quant':order=quantName(a)===unknownValue?(quantName(b)===unknownValue?0:1):quantName(b)===unknownValue?-1:compareText(quantName(a),quantName(b));break;
       case 'size-asc':case 'size-desc':order=numeric(a.size_bytes,b.size_bytes,view.sort==='size-desc');break;
+      case 'parameters':order=numeric(inferProfile(a).totalB??undefined,inferProfile(b).totalB??undefined,true);break;
       case 'context':order=numeric(a.max_context_length,b.max_context_length,true);break;
       case 'loaded':order=Number(b.loaded_instances.length>0)-Number(a.loaded_instances.length>0);break;
     }

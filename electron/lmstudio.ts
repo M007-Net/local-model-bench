@@ -4,7 +4,7 @@ import { readableCliError } from './cli-output';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import type { Settings, Model, Metrics } from '../src/types';
+import type { ChatTurn, Settings, Model, Metrics } from '../src/types';
 import { attachMtp } from './mtp';
 import { clientDecodeEstimate, metrics, StreamTiming, StreamTimelineTiming } from './metrics';
 import type {ReasoningControl,ReasoningSetting} from '../src/reasoning-comparison';
@@ -100,14 +100,19 @@ export function chatInput(prompt:string,image?:string){
  if(!image.startsWith('data:image/'))throw Error('A benchmark image must be a local data URL. LM Studio does not accept remote image URLs.');
  return [{type:'text',content:prompt},{type:'image',data_url:image}];
 }
-export async function infer(settings:Settings,instance:string,prompt:string,maxTokens:number,temperature:number,reasoning:string,signal:AbortSignal,image?:string,setting?:ReasoningSetting):Promise<Inference>{
- if(isManagedEndpoint(settings)&&(setting?.kind==='budget'||setting?.kind==='unlimited'))return inferReasoningSdk(settings,instance,prompt,maxTokens,temperature,signal,setting,image);
- if(!isManagedEndpoint(settings))return inferCompatible(settings,instance,prompt,maxTokens,temperature,reasoning,signal,image,setting);
+export async function infer(settings:Settings,instance:string,prompt:string,maxTokens:number,temperature:number,reasoning:string,signal:AbortSignal,image?:string,setting?:ReasoningSetting,chatPrefix:ChatTurn[]=[]):Promise<Inference>{
+ if(isManagedEndpoint(settings)&&(setting?.kind==='budget'||setting?.kind==='unlimited'))return inferReasoningSdk(settings,instance,prompt,maxTokens,temperature,signal,setting,image,chatPrefix);
+ if(!isManagedEndpoint(settings))return inferCompatible(settings,instance,prompt,maxTokens,temperature,reasoning,signal,image,setting,chatPrefix);
+ if(chatPrefix.some(turn=>turn.role!=='system')){
+  const compatible={...settings,provider:'openai' as const};
+  const control:ReasoningSetting|undefined=setting??(reasoning==='default'?undefined:reasoning==='off'?{id:'off',kind:'off' as const}:{id:reasoning,kind:'effort' as const,value:reasoning});
+  return inferCompatible(compatible,instance,prompt,maxTokens,temperature,'default',signal,image,control,chatPrefix);
+ }
  const request=reasoningRequest(settings,setting);
  const began=performance.now();let start:number|null=null,end:number|null=null,first:number|null=null;const streamTiming=new StreamTiming(),timeline=new StreamTimelineTiming();let output='',thought='',rawStats:Record<string,unknown>={},ended=false,error:string|undefined;
  const {timed,combined}=requestSignals(signal,settings.timeoutSec);let status:Inference['status']='completed';
  try {
-  const response=await fetch(validateUrl(settings.baseUrl)+'/api/v1/chat',{redirect:'error',method:'POST',headers:{'Content-Type':'application/json',...(settings.token?{Authorization:`Bearer ${settings.token}`}:{})},body:JSON.stringify({model:instance,input:chatInput(prompt,image),stream:true,store:false,integrations:[],temperature,max_output_tokens:maxTokens,...(!setting&&reasoning!=='default'?{reasoning}:{}),...request.body}),signal:combined});
+  const response=await fetch(validateUrl(settings.baseUrl)+'/api/v1/chat',{redirect:'error',method:'POST',headers:{'Content-Type':'application/json',...(settings.token?{Authorization:`Bearer ${settings.token}`}:{})},body:JSON.stringify({model:instance,input:chatInput(prompt,image),...(chatPrefix.length?{system_prompt:chatPrefix[0].content}:{}),stream:true,store:false,integrations:[],temperature,max_output_tokens:maxTokens,...(!setting&&reasoning!=='default'?{reasoning}:{}),...request.body}),signal:combined});
   if(!response.ok)throw Error(`HTTP ${response.status}: ${(await response.text()).slice(0,1600)}`);
   if(!response.body)throw Error('Missing response stream');
   const decoder=new SSEDecoder();const reader=response.body.getReader();
@@ -127,7 +132,7 @@ export async function infer(settings:Settings,instance:string,prompt:string,maxT
  return {output,reasoning:thought,rawStats,metrics:measured,status,error,possibleTruncation:maxTokens>0&&typeof rawStats.total_output_tokens==='number'&&rawStats.total_output_tokens>=maxTokens,...(request.control?{reasoningControl:request.control}:{})};
 }
 // Compatible servers own model loading and report only statistics they expose.
-async function inferCompatible(settings:Settings,instance:string,prompt:string,maxTokens:number,temperature:number,reasoning:string,signal:AbortSignal,image?:string,setting?:ReasoningSetting):Promise<Inference>{
+async function inferCompatible(settings:Settings,instance:string,prompt:string,maxTokens:number,temperature:number,reasoning:string,signal:AbortSignal,image?:string,setting?:ReasoningSetting,chatPrefix:ChatTurn[]=[]):Promise<Inference>{
  const began=performance.now(),{timed,combined}=requestSignals(signal,settings.timeoutSec);
  let output='',thought='',first:number|null=null,ended=false,finish:string|null=null,error:string|undefined,status:Inference['status']='completed';const streamTiming=new StreamTiming(),timeline=new StreamTimelineTiming();
  let responseStatus:number|null=null,streamBytes=0,streamEvents=0,streamTransportWarning:string|null=null;
@@ -140,7 +145,7 @@ async function inferCompatible(settings:Settings,instance:string,prompt:string,m
   if(image&&!image.startsWith('data:image/'))throw Error('A benchmark image must be a local data URL.');
   const content=image?[{type:'text',text:prompt},{type:'image_url',image_url:{url:image}}]:prompt;
   const base=compatibleBaseUrl(settings.baseUrl);
-  const response=await fetch(base+'/chat/completions',{redirect:'error',method:'POST',headers:{'Content-Type':'application/json',...(settings.token?{Authorization:`Bearer ${settings.token}`}:{})},body:JSON.stringify({model:instance,messages:[{role:'user',content}],stream:true,...(new URL(base).pathname==='/v1'?{stream_options:{include_usage:true}}:{}),temperature,max_tokens:maxTokens===0?-1:maxTokens,...request.body}),signal:combined});
+  const response=await fetch(base+'/chat/completions',{redirect:'error',method:'POST',headers:{'Content-Type':'application/json',...(settings.token?{Authorization:`Bearer ${settings.token}`}:{})},body:JSON.stringify({model:instance,messages:[...chatPrefix,{role:'user',content}],stream:true,...(new URL(base).pathname==='/v1'?{stream_options:{include_usage:true}}:{}),temperature,max_tokens:maxTokens===0?-1:maxTokens,...request.body}),signal:combined});
   responseStatus=response.status;
   if(!response.ok)throw Error(`${providerLabel(settings.provider)} HTTP ${response.status}: ${(await response.text()).slice(0,1600)}`);
   if(!response.body)throw Error('Missing response stream');
