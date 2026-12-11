@@ -17,6 +17,12 @@ export function inferProfile(model:Partial<Model>):ModelProfile{
  const kind=moe?'moe':architecture?'dense':'unknown';
  return {totalB:positive(totalB),activeB:positive(activeB),kind,source:params?'LM Studio parameter label; architecture/name hints':'Model name/architecture hints'};
 }
+export function parameterSummary(model:Partial<Model>):string{
+ const {kind,totalB,activeB}=inferProfile(model);
+ const parts=[kind==='moe'?'MoE':kind==='dense'?'Dense':'',totalB===null?'Total parameters unknown':totalB+'B total'];
+ if(kind==='moe')parts.push(activeB===null?'Active parameters unknown':activeB+'B active');
+ return parts.filter(Boolean).join(' · ');
+}
 export function validateProfile(p:ModelProfile):ModelProfile{
  if(!p||!['dense','moe','unknown'].includes(p.kind))throw Error('Choose Dense, MoE, or Unknown.');
  for(const v of [p.totalB,p.activeB])if(v!==null&&positive(v)===null)throw Error('Parameter counts must be positive numbers or blank.');

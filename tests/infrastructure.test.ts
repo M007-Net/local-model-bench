@@ -97,7 +97,7 @@ test('representative first-variant infrastructure references match manually deri
 });
 test('failed, truncated and absent domain attempts remain visible in aggregate and report',()=>{
  const tests=selectBenchmark({packId:infrastructureId,count:18,seed:42});
- const sample=(index:number,status:string,score:number,extra={})=>({testId:tests[index].id,modelKey:'fixture',concurrency:1,status,objective:{score,checks:[]},...extra}) as unknown as Sample;
+ const sample=(index:number,status:string,score:number,extra={})=>({testId:tests[index].id,modelKey:'fixture',concurrency:1,wave:0,slot:0,status,objective:{score,checks:[]},...extra}) as unknown as Sample;
  const run={id:'offline-fixture',status:'completed',config:{...defaultConfig,modelKeys:['fixture'],concurrency:[1],waves:1},tests,samples:[sample(0,'completed',100),sample(1,'failed',0),sample(2,'completed',100,{possibleTruncation:true}),sample(0,'completed',100,{warmup:true})]} as Run;
  const row=benchmarkRows(run)[0];assert.equal(row.passed,1);assert.equal(row.attempted,3);assert.equal(row.failed,1);assert.equal(row.truncated,1);
  assert.equal(row.provisional,true);assert.equal(row.infrastructure?.represented,3);assert.equal(row.infrastructure?.macroAccuracy,100/18);

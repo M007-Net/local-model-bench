@@ -30,7 +30,7 @@ test('balanced selection is nested and all deterministic answer keys pass',()=>{
 });
 test('run metrics exclude warmups, include failure usage, reject truncated passes and export',()=>{
  const tests=selectBenchmark({packId:'token-efficiency',count:3,seed:42});
- const samples=tests.map((t,i)=>({...sample(100),testId:t.id,modelKey:'m',concurrency:1,warmup:false,status:i===2?'failed':'completed',possibleTruncation:i===1,objective:{score:100}} as Sample));
+ const samples=tests.map((t,i)=>({...sample(100),testId:t.id,modelKey:'m',concurrency:1,wave:0,slot:0,warmup:false,status:i===2?'failed':'completed',possibleTruncation:i===1,objective:{score:100}} as Sample));
  const run={id:'r',tests,samples:[...samples,{...samples[0],warmup:true}],status:'completed',config:{...defaultConfig,modelKeys:['m'],concurrency:[1],waves:1}} as Run;
  const row=benchmarkRows(run)[0];assert.equal(row.passed,1);assert.equal(row.attempted,3);assert.equal(row.efficiency.outputTokens,300);assert.equal(row.efficiency.correctPerThousandOutput,1000/300);
  assert.match(benchmarkReport(run),/correct\/1,000 output tokens 3.33/);

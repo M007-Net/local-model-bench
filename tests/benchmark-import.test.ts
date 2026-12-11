@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {buildPack,defaultInstruction,maxPackItems,parseDelimited,parsePackFile,scoringModes,suggestScoring,validateDraft,type PackDraft,type PackItem} from '../src/benchmark-import';
+import {buildPack,readPackRows,inferPackFields,mapPackRows,suggestDatasetDraft,defaultInstruction,maxPackItems,parseDelimited,parsePackFile,scoringModes,suggestScoring,validateDraft,type PackDraft,type PackItem} from '../src/benchmark-import';
 import {describePack,removedPackSummary,selectBenchmark,summaryFor,validateBenchmark,builtInPacks} from '../src/benchmarks';
 import {objectiveScore} from '../electron/scoring';
 import {Store} from '../electron/store';
@@ -12,6 +12,23 @@ const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
 const items=(n=3):PackItem[]=>Array.from({length:n},(_,i)=>({id:String(i),prompt:`Question ${i}`,answer:String(i*2),rubric:''}));
 const draft=(patch:Partial<PackDraft>={}):PackDraft=>({name:'My set',scoring:'exact',instruction:'',...patch});
 const pack=(patch:Partial<PackDraft>={},list=items())=>buildPack(draft(patch),list,'my-set.csv',hash,'2026-09-14T00:00:00.000Z');
+test('pasted data supports mapping custom columns without exposing the expected label',()=>{
+ const rows=readPackRows('Alert text\tActual verdict\tDomain\nLogin spike\tAttack\tidentity\nExpected job\tNon-Attack\tscheduler','Pasted dataset.txt');
+ const {columns,fields}=inferPackFields(rows);
+ assert.deepEqual(columns,['Alert text','Actual verdict','Domain']);
+ assert.equal(fields.category,'Domain');
+ assert.throws(()=>mapPackRows(rows,fields),/Select separate/);
+ const items=mapPackRows(rows,{...fields,prompt:'Alert text',answer:'Actual verdict'});
+ assert.deepEqual(items.map(i=>[i.prompt,i.answer,i.category]),[['Login spike','Attack','identity'],['Expected job','Non-Attack','scheduler']]);
+ assert.throws(()=>mapPackRows(rows,{prompt:'Actual verdict',answer:'Actual verdict'}),/Select separate/);
+ const suggested=suggestDatasetDraft('test.jsonl',items,'label');
+ assert.equal(suggested.scoring,'classification');
+ assert.equal(suggested.labels,'Attack\nNon-Attack');
+ const json=mapPackRows(readPackRows('{"task_text":"Extract","reference":{"ok":true}}','one.json'),{prompt:'task_text',answer:'reference'});
+ assert.equal(suggestDatasetDraft('one.json',json,'reference').scoring,'json');
+ assert.throws(()=>readPackRows('prompt,answer\n"unclosed,answer','a.csv'),/closing quote/);
+});
+
 test('a CSV is read as a CSV, not split on commas',()=>{
  assert.deepEqual(parseDelimited('a,b\n1,2\n',','),[['a','b'],['1','2']]);
  assert.deepEqual(parseDelimited('prompt,answer\n"Costs $3, then $4","7"\n',','),[['prompt','answer'],['Costs $3, then $4','7']]);
@@ -133,5 +150,38 @@ test('imported packs survive a reopen and can be removed without touching runs',
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
 test('scoring modes are the ones the objective checker implements',()=>{
- assert.deepEqual(Object.keys(scoringModes),['final-number','exact','contains']);
+ assert.deepEqual(Object.keys(scoringModes),['final-number','classification','json','exact','contains']);
+});
+
+test('unequal CSV records and malformed quotes report the offending record',()=>{
+ for(const row of ['What is 2, plus 2?,4','Missing','"q"x,a','q"u"e,a']){
+  assert.throws(()=>parsePackFile('prompt,answer\n'+row,'a.csv'),/Row 2/);
+ }
+ assert.equal(parsePackFile('prompt,answer\n"What is 2, plus 2?",4','a.csv')[0].answer,'4');
+});
+
+test('chat import holds back the final assistant answer and keeps previous roles',()=>{
+ const turns=[{role:'system',content:'Use policy A.'},{role:'user',content:'Earlier question'},{role:'assistant',content:'Earlier answer'},{role:'user',content:'Classify.'},{role:'assistant',content:'private-reference'}];
+ const rows=readPackRows(JSON.stringify({messages:turns,category:'SOC'}),'chat.json');
+ const mapped=mapPackRows(rows,inferPackFields(rows).fields);
+ assert.deepEqual(parsePackFile('messages,category\n"'+JSON.stringify(turns).replaceAll('"','""')+'",SOC','chat.csv'),mapped);
+ assert.deepEqual(mapped[0],{id:'0',prompt:'Classify.',answer:'private-reference',category:'SOC',rubric:'',chatPrefix:turns.slice(0,-2)});
+ const test=pack({instruction:''},mapped).tests[0];
+ assert.equal(test.prompt,'Classify.');assert.deepEqual(test.chatPrefix,turns.slice(0,-2));
+ assert.throws(()=>mapPackRows(rows,{prompt:'answer',answer:'category'}),/held-back|held-out/);
+ assert.throws(()=>readPackRows(JSON.stringify({messages:turns.slice(0,-1)}),'chat.json'),/Chat row 1/);
+ assert.notEqual(pack({},mapped).datasetHash,pack({},[{...mapped[0],chatPrefix:[]}]).datasetHash);
+});
+
+test('whole-term imports distinguish overlapping labels and literal punctuation',()=>{
+ const loose=pack({scoring:'contains'},[{id:'0',prompt:'Disposition?',answer:'Attack',rubric:''}]).tests[0];
+ assert.equal(objectiveScore('Non-Attack',loose).score,0);
+ assert.equal(objectiveScore('Attackers',loose).score,0);
+ assert.equal(objectiveScore('An attack.',loose).score,100);
+ const punct=pack({scoring:'contains'},[{id:'0',prompt:'Language?',answer:'C++',rubric:''}]).tests[0];
+ assert.equal(objectiveScore('Use C++.',punct).score,100);
+ assert.equal(objectiveScore('Use Cs.',punct).score,0);
+ const labels=[{id:'a',prompt:'A',answer:'Attack',rubric:''},{id:'b',prompt:'B',answer:'Non-Attack',rubric:''}];
+ assert.equal(suggestDatasetDraft('alerts',labels,'target').scoring,'classification');
+ assert.throws(()=>pack({scoring:'contains'},labels),/overlap/);
 });

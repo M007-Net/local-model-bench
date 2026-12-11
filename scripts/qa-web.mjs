@@ -40,6 +40,8 @@ try{
  assert.ok((await call('history')).result.length>0);
  const preview=(await call('choosePackFile',[],{name:'smoke.csv',text:'prompt,answer\nWhat is 2 plus 2?,4\n'})).result;assert.equal(preview.count,1);
  const pack=(await call('importPack',[{name:'Browser import smoke',scoring:'exact',instruction:''}])).result;assert.ok(pack.id);await call('deletePack',[pack.id]);
+ const mapped=(await call('importDataset',[{name:'mapped.csv',text:'scenario,outcome\nTest alert,Attack\nExpected job,Non-Attack\n'},{prompt:'scenario',answer:'outcome'},{name:'Mapped dataset',scoring:'classification',instruction:'Reply with a label.',labels:'Attack\nNon-Attack'}])).result;
+ assert.equal(mapped.count,2);await call('deletePack',[mapped.id]);
  const agentId=(await call('startAgenticRun',[{...defaultAgenticConfig,name:'Web host sweep smoke',modelCall:'off',modelKey:'',workers:[1,2],turns:2,repeats:1,hostWorkScale:1}])).result;
  await idle();const agent=(await call('getAgenticRun',[agentId])).result;assert.equal(agent.status,'completed',agent.error);assert.equal(agent.points.length,2);const agentExport=await call('exportAgenticRun',[agentId,'json']);assert.ok(agentExport.download.text.length>20);const imported=(await call('importAgenticRun',[],{name:'agent.json',text:agentExport.download.text})).result;assert.notEqual(imported,agentId);
  if(!process.env.LMB_QA_PANEL){

@@ -30,13 +30,13 @@ test('email checker enforces one numeric category without prose, duplicate keys 
 });
 test('email accuracy and macro-F1 include invalid outputs/failures and all six categories; rows exclude warmups',()=>{
  const tests=[1,2].map((n,i)=>({...builtInPacks.find(p=>p.id==='berkeley-enron')!.tests[i],answerKey:JSON.stringify({genre_id:n})}));
- const sample=(index:number,output:string,status='completed',warmup=false)=>({testId:tests[index].id,output,status,warmup,modelKey:'m',concurrency:1,objective:objectiveScore(output,tests[index])} as Sample);
+ const sample=(index:number,output:string,status='completed',warmup=false)=>({testId:tests[index].id,output,status,warmup,modelKey:'m',concurrency:1,wave:status==='failed'?1:0,slot:0,objective:objectiveScore(output,tests[index])} as Sample);
  const samples=[sample(0,'{"genre_id":1}'),sample(1,'{"genre_id":1}'),sample(1,'garbage','failed')];
  const metrics=emailMetrics(samples,tests);
  assert.ok(Math.abs(metrics.accuracy!-100/3)<1e-10);assert.ok(Math.abs(metrics.macroF1!-(2/3)/6*100)<1e-10);
  assert.equal(metrics.invalid,1);assert.equal(metrics.labelsWithSupport,2);assert.equal(emailMetrics([],tests).macroF1,null);
  assert.equal(metrics.confusion[0][0],1);assert.equal(metrics.confusion[1][0],1);
- const run={id:'r',status:'completed',tests,samples:[...samples,sample(0,'{"genre_id":1}','completed',true)],config:{...defaultConfig,modelKeys:['m'],concurrency:[1],waves:1}} as Run;
+ const run={id:'r',status:'completed',tests,samples:[...samples,sample(0,'{"genre_id":1}','completed',true)],config:{...defaultConfig,modelKeys:['m'],concurrency:[1],waves:2}} as Run;
  const row=benchmarkRows(run)[0];assert.equal(row.attempted,3);assert.deepEqual(row.classification,metrics);
  assert.match(benchmarkReport(run),/macro-F1 \(6 categories\)/);
 });
@@ -63,7 +63,7 @@ test('challenge rebuild is deterministic, preserves full prompts/gold labels, an
 });
 test('challenge rows produce classification metrics without altering standard benchmark semantics',()=>{
  const tests=selectBenchmark({packId:emailChallengeId,count:6,seed:42});
- const samples=tests.map(t=>({testId:t.id,output:t.answerKey,status:'completed',warmup:false,modelKey:'m',concurrency:1,objective:objectiveScore(t.answerKey,t)} as Sample));
+ const samples=tests.map(t=>({testId:t.id,output:t.answerKey,status:'completed',warmup:false,modelKey:'m',concurrency:1,wave:0,slot:0,objective:objectiveScore(t.answerKey,t)} as Sample));
  const run={id:'r',status:'completed',tests,samples,config:{...defaultConfig,modelKeys:['m'],concurrency:[1],waves:1}} as Run;
  const row=benchmarkRows(run)[0];assert.equal(row.score,100);assert.equal(row.classification!.macroF1,100);assert.equal(row.classification!.labelsWithSupport,6);
  assert.match(benchmarkReport(run),/Confusion matrix/);
