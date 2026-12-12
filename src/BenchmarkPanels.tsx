@@ -1,11 +1,9 @@
-import React,{useEffect,useState} from 'react';
-import {Plus,Trash2,Upload,X} from 'lucide-react';
+import React,{useEffect,useMemo,useState} from 'react';
+import {Trash2,Upload} from 'lucide-react';
 import type {Run,RunSummary} from './types';
-import {mtpDepthLabel} from './mtp-sweep';
-import {settingLabel} from './reasoning-comparison';
-import {benchmarkRows,describeMeta,interpretScore,sameBenchmarkQuestions,scoreBands,summaryFor,type BenchmarkSelection,type PackSummary} from './benchmarks';
-import {defaultInstruction,scoringModes,type PackDraft,type PackPreview,type ScoringMode} from './benchmark-import';
-import {useModalDialog} from './dialog';
+
+import {benchmarkPairs,benchmarkRows,benchmarkRowsWithSamples,compareSavedRows,describeMeta,interpretScore,sameBenchmarkQuestions,scoreBands,summaryFor,type BenchmarkSelection,type PackSummary} from './benchmarks';
+import {DatasetImport} from './DatasetImport';
 function Meaning({pack,score=null}:{pack:PackSummary;score?:number|null}){
  const band=interpretScore(score);
  return <aside className="panel benchmark-meaning"><h2>Benchmark meaning</h2><h3>{pack.name}: {pack.skill}</h3><p>{pack.meaning}</p>{band&&<p className="banner success">{score?.toFixed(1)} / 100 · {band.title}</p>}<p>{pack.limit}</p><h3>What the score means</h3>{scoreBands.map(b=><div key={b.min} className={band===b?'benchmark-band selected':'benchmark-band'}><b>{b.label} · {b.title}</b><p>{b.text}</p></div>)}<p className="hint">These ranges are a plain-English guide, not official ability cutoffs. Ten correct answers give much less evidence than hundreds. Small differences may be chance.</p><h3>How this version works</h3><p>{pack.protocol}</p><p className="hint">{pack.authored?'Original synthetic suite, scored deterministically. This is not a published benchmark or an official leaderboard score.':pack.custom?'Your own imported questions, scored by the rule you chose when you imported them. This is not a published benchmark and not a leaderboard score.':'Local adapted evaluation, not an official leaderboard score.'}</p></aside>;
@@ -18,48 +16,199 @@ export function BenchmarkLibrary({packs,busy,onUse,onChanged}:{packs:PackSummary
  if(!pack)return <div className="panel"><h2>No benchmarks available</h2></div>;
  const counts=countOptions(pack.count,pack.authored||pack.id==='berkeley-enron-challenge');
  const choose=(p:PackSummary)=>{setId(p.id);setCount(Math.min(p.authored?36:p.id==='berkeley-enron-challenge'?60:10,p.count));setConfirmDelete('');};
- return <><div className="page-heading"><div><div className="eyebrow">BENCHMARKS</div><h1>Try established tests, or your own.</h1><p>Published tests and original scenarios with automatic answer checks, plus any question file you import.</p></div><button className="primary" disabled={busy} onClick={()=>setImporting(true)}><Upload size={17}/>Import a pack</button></div>
- <div className="benchmark-layout"><section><div className="test-grid">{packs.map(p=><button key={p.id} aria-pressed={id===p.id} className={'panel benchmark-card '+(id===p.id?'selected':'')} onClick={()=>choose(p)}><h2>{p.name}{p.authored&&<span className="badge">Original</span>}{p.custom&&<span className="badge">Imported</span>}</h2><p>{p.skill}</p><b>{p.count.toLocaleString()} available questions</b><p>{p.count===p.originalCount?(p.authored?(p.id==='token-efficiency'?'6 task families · 10 cases each':'18 domains · 10 cases each'):p.custom?'Every question in the file you imported':'Full published test split'):`${p.count} of ${p.originalCount} published items supported`}</p></button>)}</div>
- <section className="panel"><h2>Choose your run</h2><label className="field"><span>Questions per model</span><select aria-label="Questions per model" value={count} onChange={e=>setCount(+e.target.value)}>{counts.map(n=><option key={n} value={n}>{n===pack.count?`All ${n.toLocaleString()} available`:n}</option>)}</select></label><label className="field"><span>Question seed</span><input type="number" min="0" max="2147483647" aria-invalid={!Number.isInteger(seed)} value={Number.isFinite(seed)?seed:''} onChange={e=>setSeed(e.target.value.trim()===''?NaN:+e.target.value)}/>{!Number.isInteger(seed)&&<small role="alert">Enter a whole number from 0 to 2147483647.</small>}</label><p>Keep the same pack, count, and seed to test the same questions. On the next screen choose models, concurrency, reasoning, or native MTP.</p><button className="primary" disabled={busy||!Number.isInteger(seed)||seed<0||seed>2147483647} onClick={()=>onUse({packId:pack.id,count,seed},pack)}>Use {pack.name}</button>
+ return <><div className="page-heading"><div><div className="eyebrow">BENCHMARKS</div><h1>Benchmark datasets</h1><p>Choose a dataset, then test one or more models on the same questions.</p></div><button className="primary" disabled={busy} onClick={()=>setImporting(true)}><Upload size={17}/>Import dataset</button></div>
+ <div className="benchmark-layout"><section><div className="test-grid">{packs.map(p=><button key={p.id} aria-pressed={id===p.id} className={'panel benchmark-card '+(id===p.id?'selected':'')} onClick={()=>choose(p)}><h2>{p.name}{p.authored&&<span className="badge">Original</span>}{p.custom&&<span className="badge">Imported</span>}</h2><p>{[p.tracking?.repository,p.tracking?.subset,p.tracking?.split,p.tracking?.revision].filter(Boolean).join(' · ')||p.skill}</p><b>{p.count.toLocaleString()} available questions</b><p>{p.count===p.originalCount?(p.authored?(p.id==='token-efficiency'?'6 task families · 10 cases each':'18 domains · 10 cases each'):p.custom?'Every question in the file you imported':'Full published test split'):`${p.count} of ${p.originalCount} published items supported`}</p></button>)}</div>
+ <section className="panel"><h2>Choose your run</h2><label className="field"><span>Questions per model</span><input aria-label="Questions per model" type="number" min={1} max={pack.count} value={count||''} onChange={e=>setCount(+e.target.value)}/></label><div className="button-row benchmark-counts">{counts.map(n=><button key={n} aria-pressed={count===n} onClick={()=>setCount(n)}>{n===pack.count?`All ${n.toLocaleString()}`:n}</button>)}</div><label className="field"><span>Question seed</span><input type="number" min="0" max="2147483647" aria-invalid={!Number.isInteger(seed)} value={Number.isFinite(seed)?seed:''} onChange={e=>setSeed(e.target.value.trim()===''?NaN:+e.target.value)}/>{!Number.isInteger(seed)&&<small role="alert">Enter a whole number from 0 to 2147483647.</small>}</label><p>Keep the same pack, count, and seed to test the same questions. On the next screen choose models, concurrency, reasoning, or native MTP.</p><button className="primary" disabled={busy||!Number.isInteger(count)||count<1||count>pack.count||!Number.isInteger(seed)||seed<0||seed>2147483647} onClick={()=>onUse({packId:pack.id,count,seed},pack)}>Use {pack.name}</button>
  <details><summary>{pack.custom?'Imported source and question fingerprint':pack.authored?'Original suite and question fingerprint':'Published source and dataset fingerprint'}</summary><p style={{overflowWrap:'anywhere'}}>{pack.source}</p><p style={{overflowWrap:'anywhere'}}>SHA-256: {pack.datasetHash}</p></details>
  {pack.custom&&<div className="button-row">{confirmDelete===pack.id
   ?<><button className="danger" disabled={busy} onClick={async()=>{await window.bench.deletePack(pack.id);setConfirmDelete('');await onChanged('Imported pack removed. Saved runs keep every question they asked.');}}><Trash2 size={15}/>Remove {pack.name}</button><button onClick={()=>setConfirmDelete('')}>Keep it</button></>
   :<button disabled={busy} onClick={()=>setConfirmDelete(pack.id)}><Trash2 size={15}/>Remove this imported pack</button>}</div>}
  {pack.custom&&confirmDelete===pack.id&&<p className="hint">Saved runs keep their own copy of every question, answer, and response, so removing the pack does not change any result you already have.</p>}
  </section></section><Meaning pack={pack}/></div>
- {importing&&<PackImport onClose={()=>setImporting(false)} onDone={async summary=>{setImporting(false);await onChanged(`Imported ${summary.name}: ${summary.count.toLocaleString()} questions.`);setId(summary.id);setCount(Math.min(10,summary.count));}}/>}
+ {importing&&<DatasetImport onClose={()=>setImporting(false)} onDone={async (summary,configure)=>{await onChanged(`Imported ${summary.name}: ${summary.count.toLocaleString()} questions.`);setId(summary.id);setCount(Math.min(10,summary.count));setImporting(false);if(configure)onUse({packId:summary.id,count:Math.min(10,summary.count),seed:Number.isInteger(seed)&&seed>=0&&seed<=2147483647?seed:42},summary);}}/>}
  </>;
 }
-function PackImport({onClose,onDone}:{onClose:()=>void;onDone:(summary:PackSummary)=>void}){
- const [preview,setPreview]=useState<PackPreview|null>(null),[draft,setDraft]=useState<PackDraft>({name:'',scoring:'exact',instruction:''}),[error,setError]=useState(''),[busy,setBusy]=useState('');
- const dialogRef=useModalDialog<HTMLElement>(onClose);
- const run=async(name:string,fn:()=>Promise<void>)=>{setBusy(name);setError('');try{await fn();}catch(e){setError((e as Error).message);}finally{setBusy('');}};
- const sample=preview?.samples[0];
- return <div className="modal-backdrop"><section ref={dialogRef} tabIndex={-1} className="modal wide" role="dialog" aria-modal="true" aria-label="Import a benchmark pack">
-  <div className="modal-header"><div><div className="eyebrow">IMPORT</div><h2>Bring your own questions</h2></div><button aria-label="Close import" onClick={onClose}><X size={19}/></button></div>
-  <div className="modal-body">{error&&<div role="alert" className="banner error">{error}</div>}
-   <p className="hint">A JSON array, one JSON question per line, or a CSV/TSV with a header row. Each question needs a prompt and an answer: name those fields <code>prompt</code> and <code>answer</code>, or use <code>question</code>/<code>input</code>/<code>task</code> and <code>expected</code>/<code>solution</code>/<code>target</code>. Optional <code>id</code> and <code>rubric</code> are kept. Nothing is saved until you press Import.</p>
-   <div className="button-row"><button disabled={!!busy} onClick={()=>run('choose',async()=>{const p=await window.bench.choosePackFile();if(!p)return;setPreview(p);setDraft({name:p.suggestedName,scoring:p.suggestedScoring,instruction:defaultInstruction[p.suggestedScoring]});})}><Plus size={15}/>{busy==='choose'?'Reading…':preview?'Choose a different file':'Choose a question file'}</button>{preview&&<small>{preview.fileName} · {preview.count.toLocaleString()} questions</small>}</div>
-   {preview&&<>
-    <details open><summary>First {preview.samples.length} question{preview.samples.length===1?'':'s'}, as read</summary><div className="table-scroll"><table><thead><tr><th>Id</th><th>Prompt</th><th>Answer</th></tr></thead><tbody>{preview.samples.map(s=><tr key={s.id}><td>{s.id}</td><td style={{whiteSpace:'normal'}}>{s.prompt.slice(0,220)}{s.prompt.length>220?'…':''}</td><td style={{whiteSpace:'normal'}}>{s.answer.slice(0,80)}</td></tr>)}</tbody></table></div></details>
-    <div className="form-grid"><label className="field"><span>Pack name</span><input aria-label="Pack name" value={draft.name} onChange={e=>setDraft(d=>({...d,name:e.target.value}))}/></label>
-    <label className="field"><span>How to score an answer</span><select aria-label="How to score an answer" value={draft.scoring} onChange={e=>{const scoring=e.target.value as ScoringMode;setDraft(d=>({...d,scoring,instruction:defaultInstruction[scoring]}));}}>{Object.entries(scoringModes).map(([v,label])=><option key={v} value={v} disabled={v==='final-number'&&!preview.allNumeric}>{label}{v==='final-number'&&!preview.allNumeric?' (needs every answer to be a number)':''}</option>)}</select></label></div>
-    <label className="field"><span>Appended to every question</span><textarea aria-label="Appended to every question" rows={2} value={draft.instruction} onChange={e=>setDraft(d=>({...d,instruction:e.target.value}))}/><small>A response is checked against your answer with no interpretation, so the model has to be told how to reply. Clear this to send your questions exactly as written.</small></label>
-    {sample&&<details><summary>What one request will actually contain</summary><pre>{draft.instruction.trim()?`${sample.prompt}\n\n${draft.instruction.trim()}`:sample.prompt}</pre><p className="hint">Scored as: {scoringModes[draft.scoring]}. Expected answer: {sample.answer}</p></details>}
-   </>}
-  </div>
-  <div className="modal-footer"><button onClick={onClose}>Cancel</button><button className="primary" disabled={!!busy||!preview||!draft.name.trim()} onClick={()=>run('save',async()=>onDone(await window.bench.importPack(draft)))}>{busy==='save'?'Importing…':'Import pack'}</button></div>
- </section></div>;
+const pct=(value:number|null)=>value===null?'—':(100*value).toFixed(1)+'%';
+const interval=(bounds:readonly number[]|null)=>bounds?bounds.map(pct).join(' to '):'—';
+
+function ClassificationDetails({rows,pairs}:{rows:BenchRow[];pairs:ReturnType<typeof benchmarkPairs>}){
+ const classified=rows.filter(row=>row.labelMetrics);
+ return <>
+  {classified.map(row=>{
+   const m=row.labelMetrics!;
+   return <section key={JSON.stringify([row.key,row.concurrency,row.depth,row.pMin,row.reasoningSetting?.id])}>
+    <h3>Classification metrics · {row.key} · concurrency {row.concurrency} · {row.mtp}{row.reasoningSettingLabel&&' · '+row.reasoningSettingLabel}</h3>
+    <p>{m.correct}/{m.attempted} correct · Wilson 95% interval {interval(m.accuracy95)} · Macro-F1 {pct(m.macroF1)} · Weighted F1 {pct(m.weightedF1)}</p>
+    <p>{m.outcomes.invalid} invalid labels or JSON responses · {m.outcomes.truncated} truncated · {m.outcomes.failed} request failures.</p>
+    <p>Class metrics with a zero denominator are reported as zero. Binary error rates with a zero denominator are unavailable. A missing positive prediction on a positive example counts as a false negative.</p>
+    {m.positiveLabel&&<p>Positive label {m.positiveLabel} · False-positive rate {pct(m.fpr)} · False-negative rate {pct(m.fnr)}</p>}
+    {m.structuredValidity&&<p>Valid JSON {m.structuredValidity.valid}/{m.structuredValidity.total} · {pct(m.structuredValidity.rate)}</p>}
+    <div className="table-scroll"><table><thead><tr><th>Label</th><th>Correct / support</th><th>Precision</th><th>Recall</th><th>F1</th></tr></thead>
+     <tbody>{m.perClass.map(c=><tr key={c.label}><td>{c.label}</td><td>{c.tp}/{c.support}</td><td>{pct(c.precision)}</td><td>{pct(c.recall)}</td><td>{pct(c.f1)}</td></tr>)}</tbody></table></div>
+    <h4>Confusion matrix</h4>
+    <div className="table-scroll"><table><thead><tr><th>Gold / predicted</th>{m.labels.map(label=><th key={label}>{label}</th>)}<th>No valid prediction</th></tr></thead>
+     <tbody>{m.matrix.map((cells,i)=><tr key={m.labels[i]}><th>{m.labels[i]}</th>{cells.map((n,j)=><td key={j}>{n}</td>)}</tr>)}</tbody></table></div>
+    <h4>Accuracy by category</h4>
+    <ul>{m.categories.map(c=><li key={c.category}>{c.category} · {c.correct}/{c.attempted} · {pct(c.accuracy)}</li>)}</ul>
+   </section>;
+  })}
+  {pairs.length>0&&<section><h3>Paired accuracy change</h3><p>The first selected model is the baseline. Intervals resample whole alerts.</p>
+   <ul>{pairs.map(p=><li key={JSON.stringify([p.candidate,p.concurrency,p.mtp,p.setting])}>
+    {p.candidate} vs. {p.base} · concurrency {p.concurrency} · {p.mtp}{p.setting&&' · '+p.setting} · {(p.delta*100).toFixed(1)} percentage points · 95% interval {interval(p.delta95)} · {p.wins} wins / {p.losses} losses / {p.ties} ties across {p.pairs} pairs
+   </li>)}</ul></section>}
+ </>;
 }
-const settings=(r:Run)=>`${r.config.reasoningComparison?'Reasoning comparison · '+r.config.reasoningComparison.settings.map(settingLabel).join(', ')+' · ':''}MTP ${r.config.mtp??'default'}${r.config.mtpSweep?.length?' · swept '+r.config.mtpSweep.map(d=>mtpDepthLabel(d)).join(', '):r.config.mtp==='on'?' · '+(r.config.mtpDraftTokens??2)+' draft tokens':''}${r.config.mtp==='on'?' · draft p-min '+(r.config.mtpPMinSweep?.join(', ')??r.config.mtpDraftPMin??'unknown'):''} · reasoning ${r.config.reasoning} · temperature ${r.config.temperature} · context ${r.config.contextLength} · output ${r.config.maxTokens} · waves ${r.config.waves}`;
-export function BenchmarkResults({run,savedRuns,packs}:{run:Run;savedRuns:RunSummary[];packs:PackSummary[]}){
- const [score,setScore]=useState<number|null>(null),[compareId,setCompareId]=useState(''),[other,setOther]=useState<Run|null>(null),[error,setError]=useState('');
- useEffect(()=>{setScore(null);setCompareId('');setOther(null);},[run.id]);
- useEffect(()=>{let alive=true;setOther(null);setError('');if(compareId)window.bench.getRun(compareId).then(r=>{if(alive)setOther(r);}).catch(e=>{if(alive)setError(e.message);});return()=>{alive=false;};},[compareId]);
- const id=run.tests.find(t=>t.benchmark)?.benchmark?.packId;if(!id)return null;
- const savedTest=run.tests.find(t=>t.benchmark),savedMeta=savedTest?.benchmark;
- const pack=packs.some(p=>p.id===id)||!savedMeta?summaryFor(id,packs):{...summaryFor(id,packs),...describeMeta(savedMeta,savedTest?.name.split(' · ')[0]),datasetHash:savedMeta.datasetHash,protocol:savedMeta.protocol,count:run.tests.length,originalCount:run.tests.length};
- const matching=other&&sameBenchmarkQuestions(run,other);
- const renderRows=(r:Run)=><div className="test-grid">{benchmarkRows(r).map(row=><button className="panel benchmark-card" key={row.key+'|'+row.depth+'|'+row.concurrency+'|'+row.pMin+'|'+(row.reasoningSetting?.id??'')} onClick={()=>setScore(row.score)}><h3>{row.key}</h3>{row.reasoningSettingLabel&&<p><b>{row.reasoningSettingLabel}</b></p>}<p>Concurrency {row.concurrency}{row.depth===null&&row.pMin===null?'':' · '+row.mtp}</p><strong className="benchmark-score">{row.score===null?'—':row.score.toFixed(1)} / 100</strong><p>{row.passed} passed / {row.attempted} attempted · {row.expected===null?(r.config.retryOf?'Retry subset':'Duration-based run'):row.expected+' planned'}</p><p>Average output tokens: {row.efficiency.averageOutput?.toFixed(1)??'Unavailable'}<br/>Correct / 1,000 output tokens: {row.efficiency.correctPerThousandOutput?.toFixed(2)??'Unavailable'}<br/>Correct / 1,000 total tokens: {row.efficiency.correctPerThousandTotal?.toFixed(2)??'Unavailable'}<br/>Token counts reported: {row.efficiency.reported}/{row.attempted} attempts</p><p>{row.classification&&<>Accuracy: {row.classification.accuracy?.toFixed(1)??'—'}% · Macro-F1 (6 categories): {row.classification.macroF1?.toFixed(1)??'—'}%<br/>{row.classification.labelsWithSupport}/6 categories represented · {row.classification.invalid} invalid or failed responses<br/></>}{row.infrastructure&&<>{row.infrastructure.represented}/18 domains represented · Selected-domain macro accuracy: {row.infrastructure.macroAccuracy?.toFixed(1)??'—'}%<br/></>}{row.uniqueQuestions} distinct questions · {row.failed} request failures · {row.truncated} output limits reached</p><b>{row.provisional?'Provisional · run incomplete':'Completed run'}</b><p>Click for benchmark meaning →</p></button>)}</div>;
- return <div className="benchmark-layout"><section><section className="panel"><h2>{pack.name} scores</h2><p>{settings(run)}</p><p>Score = passed responses ÷ attempted responses. A response must pass every check. Request failures count as misses; warm-ups are excluded. Repeated waves and concurrent copies are repeated attempts, not new questions.</p><p>Token efficiency counts all measured attempts, including misses and failed requests with reported usage. Missing usage makes the ratio unavailable. Output totals include reasoning when the provider includes it; reasoning is never added twice. Compare the same questions with different models, reasoning settings or maximum output budgets using saved runs. Tokenizers and provider accounting can differ.</p>{renderRows(run)}{benchmarkRows(run).filter(row=>row.infrastructure).map(row=><div key={'infra-'+row.key+'-'+row.depth+'-'+row.concurrency+'-'+row.pMin+'-'+(row.reasoningSetting?.id??'')}><h3>Infrastructure domain breakdown · {row.key}{row.reasoningSettingLabel?' · '+row.reasoningSettingLabel:''} · {row.mtp}</h3><p>{row.infrastructure!.represented}/18 domains attempted. Macro accuracy averages selected domains; unattempted selected domains score zero. Missing domains are not evidence of ability.</p><div className="table-scroll"><table><thead><tr><th>Domain</th><th>Distinct / selected</th><th>Passed / attempted</th><th>Accuracy</th></tr></thead><tbody>{row.infrastructure!.domains.map(d=><tr key={d.domain}><td>{d.domain}</td><td>{d.distinct} / {d.selected}</td><td>{d.passed} / {d.attempted}</td><td>{d.score===null?'—':d.score.toFixed(1)+'%'}</td></tr>)}</tbody></table></div></div>)}{benchmarkRows(run).filter(row=>row.classification).map(row=><div key={'categories-'+row.key+'-'+row.depth+'-'+row.concurrency+'-'+row.pMin+'-'+(row.reasoningSetting?.id??'')}><h3>Category breakdown · {row.key}{row.reasoningSettingLabel?' · '+row.reasoningSettingLabel:''} · {row.mtp}</h3><div className="table-scroll"><table><thead><tr><th>Category</th><th>Correct / attempted</th><th>Recall</th><th>F1</th></tr></thead><tbody>{row.classification!.perCategory.map(c=><tr key={c.genre_id}><td>{c.genre}</td><td>{c.tp} / {c.support}</td><td>{c.support?(c.tp/c.support*100).toFixed(1)+'%':'—'}</td><td>{(c.f1*100).toFixed(1)}%</td></tr>)}</tbody></table></div></div>)}<label className="field"><span>Compare with a saved benchmark run</span><select value={compareId} onChange={e=>setCompareId(e.target.value)}><option value="">Choose a run</option>{savedRuns.filter(r=>r.id!==run.id&&r.config.benchmark).map(r=><option key={r.id} value={r.id}>{r.config.name} · MTP {r.config.mtp??'default'} · {r.created}</option>)}</select></label>{error&&<p role="alert">{error}</p>}{other&&<><h3>{other.config.name}</h3><p>{settings(other)}</p>{matching?<p>Same questions and scoring protocol. Check the settings above before attributing a difference to the model.</p>:<p className="banner error">Different questions or scoring protocol. These scores are not a controlled comparison.</p>}{matching&&renderRows(other)}</>}</section></section><Meaning pack={pack} score={score}/></div>;
+
+type BenchRow=ReturnType<typeof benchmarkRows>[number];
+type ResultEntry={id:string;run:Run;row:BenchRow;label:string;color:string};
+const seriesColors=['#6fa4ff','#75d7a2','#efba70','#c3a0ff','#f38e9f','#77d4dc'];
+const pointKey=(row:BenchRow)=>JSON.stringify([row.concurrency,row.depth,row.pMin,row.reasoningSetting?.id??null]);
+const pointName=(row:BenchRow)=>[
+ `Concurrency ${row.concurrency}`,row.depth!==null?row.mtp:null,row.reasoningSettingLabel,
+].filter(Boolean).join(' · ');
+const numberText=(value:number|null,suffix='')=>value!==null&&Number.isFinite(value)?value.toFixed(1)+suffix:'—';
+
+function MetricPanel({title,entries,value,unit,max}:{title:string;entries:ResultEntry[];value:(row:BenchRow)=>number|null;unit:string;max?:number}){
+ const maximum=max??Math.max(1,...entries.map(entry=>value(entry.row)??0));
+ return <section className="bench-dash-panel">
+  <h3>{title}</h3>
+  {entries.length===0?<p className="hint">No results for these settings.</p>:<div className="bench-bars">
+   {entries.map(entry=>{
+    const measurement=value(entry.row);
+    return <div key={entry.id} className="bench-bar">
+     <span title={entry.label} style={{color:entry.color}}>{entry.label}</span>
+     <div className="bench-bar-track" aria-hidden="true">
+      {measurement!==null&&<i style={{width:`${Math.min(100,Math.max(0,measurement/maximum*100))}%`,background:entry.color}}/>}
+     </div>
+     <strong>{numberText(measurement,unit)}</strong>
+    </div>;
+   })}
+  </div>}
+ </section>;
+}
+
+function ResultDetails({run,rows,baselineKey}:{run:Run;rows:BenchRow[];baselineKey?:string}){
+ const [open,setOpen]=useState(false);
+ const pairs=useMemo(()=>open?benchmarkPairs(run,baselineKey).filter(pair=>rows.some(row=>row.key===pair.candidate&&row.concurrency===pair.concurrency&&row.depth===pair.depth&&row.pMin===pair.pMin&&row.reasoningSetting?.id===pair.settingId)):[],[run,open,baselineKey,rows]);
+ const details=rows.some(row=>row.labelMetrics||row.classification||row.infrastructure);
+ return <details className="bench-dash-panel bench-dash-details" onToggle={e=>setOpen(e.currentTarget.open)}><summary>{run.config.name||'Run'} · metrics and settings</summary>
+  <p className="hint">Temperature {run.config.temperature} · Context {run.config.contextLength} tokens · Output cap {run.config.maxTokens} tokens · {run.config.waves} wave(s)</p>
+  <div className="table-scroll"><table><thead><tr><th>Model</th><th>Output tokens / request</th><th>Correct / 1,000 output tokens</th><th>Correct / 1,000 total tokens</th><th>Token counts reported</th></tr></thead>
+   <tbody>{rows.map(row=><tr key={row.key}><td>{row.key}</td><td>{numberText(row.efficiency.averageOutput)}</td><td>{numberText(row.efficiency.correctPerThousandOutput)}</td><td>{numberText(row.efficiency.correctPerThousandTotal)}</td><td>{row.efficiency.reported}/{row.attempted}</td></tr>)}</tbody>
+  </table></div>
+  {open&&details&&<ClassificationDetails rows={rows} pairs={pairs}/>}
+  {rows.flatMap(row=>{
+   const domains=row.infrastructure?.domains;
+   const classes=row.classification?.perCategory;
+   if(!domains&&!classes)return [];
+   return [<div className="table-scroll" key={row.key}><table><caption>Category results · {row.key}</caption>
+    <thead><tr><th>Category</th><th>Correct / attempted</th><th>{domains?'Accuracy':'F1'}</th></tr></thead>
+    <tbody>{domains?.map(d=><tr key={d.domain}><td>{d.domain}</td><td>{d.passed}/{d.attempted}</td><td>{numberText(d.score,'%')}</td></tr>)??classes?.map(c=><tr key={c.genre_id}><td>{c.genre}</td><td>{c.tp}/{c.support}</td><td>{pct(c.f1)}</td></tr>)}</tbody>
+   </table></div>];
+  })}
+ </details>;
+}
+
+export function BenchmarkResults({run,savedRuns,packs,baselineKey}:{run:Run;savedRuns:RunSummary[];packs:PackSummary[];baselineKey?:string}){
+ return <BenchmarkDashboard key={run.id} run={run} savedRuns={savedRuns} packs={packs} baselineKey={baselineKey}/>;
+}
+
+type MeasuredGroup={run:Run;rows:ReturnType<typeof benchmarkRowsWithSamples>};
+function SavedRunChanges({groups,baselineKey}:{groups:MeasuredGroup[];baselineKey:string}){
+ const [open,setOpen]=useState(false);
+ const comparisons=useMemo(()=>{
+  const primary=groups[0],baseline=primary.rows.find(row=>row.key===baselineKey);
+  if(!open||!baseline)return [];
+  return groups.slice(1).flatMap(group=>group.rows.map(row=>({
+   id:group.run.id+'|'+row.key,name:group.run.config.name+' · '+row.key,
+   result:compareSavedRows(primary.run,baseline,group.run,row),
+  })));
+ },[open,groups,baselineKey]);
+ return <details className="bench-dash-panel" onToggle={event=>setOpen(event.currentTarget.open)}>
+  <summary>Paired changes across saved runs</summary>
+  {open&&<p className="hint">Baseline {baselineKey} · {groups[0].run.config.name}. Runtime, quantization and model identity are recorded separately when the server reports them.</p>}
+  {open&&!comparisons.length&&<p>No baseline and candidate share this measurement setting.</p>}
+  {comparisons.map(({id,name,result})=><section key={id}><h4>{name}</h4>
+   {result.issue?<p>{result.issue}</p>:result.paired&&<>
+    <p>{result.paired.wins} corrected · {result.paired.losses} regressed · {result.paired.ties} tied across {result.paired.pairs} matched attempts. Accuracy change {(100*result.paired.delta).toFixed(1)} percentage points · 95% interval {interval(result.paired.delta95)}.</p>
+    {result.changes.length>0&&<details><summary>Changed answers ({result.changes.length})</summary>
+     <div className="table-scroll"><table><thead><tr><th>Question</th><th>Change</th><th>Baseline</th><th>Candidate</th></tr></thead>
+      <tbody>{result.changes.slice(0,50).map(change=><tr key={JSON.stringify([change.item,change.repeat,change.slot])}><td>{change.item}</td><td>{change.corrected?'Corrected':'Regressed'}</td><td>{change.before}</td><td>{change.after}</td></tr>)}</tbody></table></div>
+     {result.changes.length>50&&<p>Showing the first 50 changed attempts.</p>}
+    </details>}
+   </>}
+  </section>)}
+ </details>;
+}
+
+function BenchmarkDashboard({run,savedRuns,packs,baselineKey}:{run:Run;savedRuns:RunSummary[];packs:PackSummary[];baselineKey?:string}){
+ const [compare,setCompare]=useState(['','']),[saved,setSaved]=useState<Run[]>([]),[loading,setLoading]=useState(false);
+ const [error,setError]=useState(''),[point,setPoint]=useState('');
+ useEffect(()=>{
+  let current=true;
+  setSaved([]);setError('');
+  const ids=compare.filter(Boolean);
+  setLoading(ids.length>0);
+  if(ids.length)Promise.allSettled(ids.map(id=>window.bench.getRun(id))).then(values=>{
+   if(!current)return;
+   setSaved(values.flatMap(result=>result.status==='fulfilled'?[result.value]:[]));
+   if(values.some(result=>result.status==='rejected'))setError('A saved run could not be loaded.');
+   setLoading(false);
+  });
+  return()=>{current=false;};
+ },[compare]);
+ const benchmark=run.tests.find(test=>test.benchmark);
+ const meta=benchmark?.benchmark;
+ const groups=useMemo(()=>[run,...saved].map(item=>({run:item,rows:benchmarkRowsWithSamples(item)})),[run,saved]);
+ const points=new Map(groups.flatMap(group=>group.rows.map(row=>[pointKey(row),pointName(row)] as const)));
+ const active=points.has(point)?point:points.keys().next().value;
+ const displayed=groups.map(group=>({...group,rows:group.rows.filter(row=>pointKey(row)===active)}));
+ const emptyGroups=displayed.filter(group=>!group.rows.length);
+ const entries=displayed.flatMap(group=>group.rows.map(row=>{
+  const label=group.run.samples.find(s=>s.modelKey===row.key)?.modelName||row.key;
+  const identity=label===row.key?label:`${label} (${row.key})`;
+  return {id:group.run.id+'|'+row.key,run:group.run,row,label:saved.length?`${identity} · ${group.run.config.name||'Saved run'}`:identity};
+ })).map((entry,i)=>({...entry,color:seriesColors[i%seriesColors.length]}));
+ if(!meta)return null;
+ const pack=packs.find(p=>p.id===meta.packId)??{...summaryFor(meta.packId,packs),...describeMeta(meta,benchmark?.name),datasetHash:meta.datasetHash};
+ const differentQuestions=saved.some(other=>!sameBenchmarkQuestions(run,other));
+ const candidates=savedRuns.filter(r=>r.id!==run.id&&r.tests.some(t=>t.benchmark));
+ return <section className="bench-dashboard" aria-label="Benchmark dashboard">
+  <div className="bench-dash-header"><div><h2>{pack.name} results</h2><p>{run.tests.filter(test=>test.benchmark).length.toLocaleString()} questions · {run.config.modelKeys.length} model{run.config.modelKeys.length===1?'':'s'}</p></div>
+   {points.size>1&&<label className="field"><span>Measurement settings</span><select aria-label="Measurement settings" value={active} onChange={e=>setPoint(e.target.value)}>
+    {[...points].map(([key,label])=><option key={key} value={key}>{label}</option>)}
+   </select></label>}
+  </div>
+  {candidates.length>0&&<div className="bench-dash-toolbar">
+   {[0,1].map(index=><label className="field" key={index}><span>{index===0?'Compare with a saved run':'Add another saved run'}</span>
+    <select aria-label={index===0?'Compare with a saved run':'Add another saved run'} value={compare[index]} onChange={e=>setCompare(old=>old.map((id,i)=>i===index?e.target.value:id))}>
+     <option value="">None</option>{candidates.filter(item=>item.id!==compare[1-index]).map(item=><option value={item.id} key={item.id}>{item.config.name||'Saved run'} · {new Date(item.created).toLocaleString()}</option>)}
+    </select>
+   </label>)}
+  </div>}
+  {loading&&<p role="status" className="hint">Loading saved runs…</p>}
+  {error&&<p role="alert" className="banner error">{error}</p>}
+  {saved.length>0&&<p className="bench-comparison-note">{differentQuestions?'These runs use different questions or scoring rules. Read each score in the context of its own dataset.':'These runs use the same questions and scoring rules. Check their run settings before attributing a difference to the models.'}</p>}
+  {groups.some(group=>group.run.config.retryOf)&&<p className="hint">Retry subsets appear in the coverage table. The accuracy chart compares original runs.</p>}
+  {emptyGroups.length>0&&<p className="hint">No measurement for the selected settings in {emptyGroups.map(group=>group.run.config.name||'a saved run').join(', ')}.</p>}
+  <div className="bench-metric-grid">
+   <MetricPanel title="Benchmark accuracy" entries={entries.filter(entry=>!entry.run.config.retryOf)} value={row=>row.score} unit="%" max={100}/>
+   <MetricPanel title="Generation speed" entries={entries} value={row=>row.generationTps} unit=" tok/s"/>
+  </div>
+  <section className="bench-dash-panel">
+   <h3>Results and coverage</h3>
+   <div className="table-scroll"><table><thead><tr><th>Model</th><th>Correct / attempts</th><th>Planned</th><th>Questions seen</th><th>Failed</th><th>Truncated</th><th>Missing / duplicate / unexpected</th><th>Status</th></tr></thead>
+    <tbody>{entries.map(({id,label,row,run:item,color})=><tr key={id}>
+     <td><span className="bench-series-dot" style={{background:color}}/>{label}</td><td>{row.passed}/{row.attempted}</td><td>{row.expected??'—'}</td>
+     <td>{row.uniqueQuestions}/{item.tests.filter(test=>test.benchmark).length}</td><td>{row.failed}</td><td>{row.truncated}</td>
+     <td>{row.missing??'—'} / {row.duplicates} / {row.unexpected}</td><td>{item.config.retryOf?'Retry subset':row.provisional?'Provisional':row.failed?'Complete with failures':'Complete'}</td>
+    </tr>)}</tbody>
+   </table></div>
+   <p className="hint">Accuracy includes request failures. Generation speed averages successful responses with reported token rates.</p>
+  </section>
+  {saved.length>0&&<SavedRunChanges groups={displayed} baselineKey={baselineKey??run.config.modelKeys[0]}/>}
+  {displayed.map(group=><ResultDetails key={group.run.id} run={group.run} rows={group.rows} baselineKey={group.run.id===run.id?baselineKey:undefined}/>)}
+  {Object.entries(run.checkpointRecords??{}).length>0&&<details className="bench-dash-panel"><summary>Training datasets and checkpoints</summary>{Object.entries(run.checkpointRecords!).map(([key,c])=><section key={key}><h4>{key}</h4>{c==='base'?'Base model':<><p>{c.project} · Step {c.step} · LoRA rank {c.rank} · alpha {c.alpha}</p><p>Base model {c.base}</p><pre>{JSON.stringify({trainingDataset:c.training,trainingMetrics:c.metrics},null,2)}</pre></>}</section>)}</details>}
+  <details className="bench-dash-panel bench-dash-details"><summary>Dataset and scoring protocol</summary><p>{run.datasetRecord?[run.datasetRecord.fileName,run.datasetRecord.repository,run.datasetRecord.revision,run.datasetRecord.subset,run.datasetRecord.split].filter(Boolean).join(' · '):'Additional source metadata was not recorded.'}</p><details><summary>Saved dataset manifest</summary><pre>{JSON.stringify({source:run.datasetRecord??null,datasetHash:meta.datasetHash,seed:run.config.benchmark?.seed,itemIds:run.tests.flatMap(t=>t.benchmark?[t.benchmark.itemId]:[])},null,2)}</pre></details><Meaning pack={pack}/></details>
+ </section>;
 }

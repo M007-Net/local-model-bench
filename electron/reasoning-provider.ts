@@ -1,5 +1,5 @@
 import {LMStudioClient,type LLMPredictionConfig,type LLMRespondOpts,type ChatMessageInput} from '@lmstudio/sdk';
-import type {Model,Settings} from '../src/types';
+import type {ChatTurn,Model,Settings} from '../src/types';
 import type {ReasoningControl,ReasoningSetting,ReasoningSupport} from '../src/reasoning-comparison';
 import {compatibleBaseUrl,isManagedEndpoint,validateUrl} from '../src/endpoint';
 import {clientDecodeEstimate,metrics,StreamTiming,StreamTimelineTiming} from './metrics';
@@ -117,7 +117,7 @@ function echoedBudget(config:unknown,budget:number|false):boolean{
   const v=record(f.value);return budget===false?v.checked===false:v.checked===true&&v.value===budget;
  });
 }
-export async function inferReasoningSdk(settings:Settings,instance:string,prompt:string,maxTokens:number,temperature:number,signal:AbortSignal,setting:ReasoningSetting,image?:string):Promise<Inference>{
+export async function inferReasoningSdk(settings:Settings,instance:string,prompt:string,maxTokens:number,temperature:number,signal:AbortSignal,setting:ReasoningSetting,image?:string,chatPrefix:ChatTurn[]=[]):Promise<Inference>{
  const began=performance.now(),{timed,combined}=requestSignals(signal,settings.timeoutSec);
  const timing=new StreamTiming(),timeline=new StreamTimelineTiming();let output='',thought='',first:number|null=null,start:number|null=null,end:number|null=null,rawStats:Record<string,unknown>={},status:Inference['status']='completed',error:string|undefined,stopReason:string|undefined;
  let control:ReasoningControl={transport:'LM Studio SDK respond(reasoningBudget)',confirmation:'requested',note:'Requested control; API acceptance does not establish enforcement.'};
@@ -139,7 +139,7 @@ export async function inferReasoningSdk(settings:Settings,instance:string,prompt
   let message:ChatMessageInput={role:'user',content:prompt};
   if(image){const match=image.match(/^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=]+)$/);if(!match)throw Error('A benchmark image must be a local base64 image data URL.');message={...message,images:[await aborted(client.files.prepareImageBase64('benchmark.'+match[1],match[2]),combined)]};}
   const opts:LLMRespondOpts<unknown>={reasoningBudget:budget,maxTokens:maxTokens===0?false:maxTokens,temperature,contextOverflowPolicy:maxTokens===0?'truncateMiddle':'stopAtLimit',...(config.enableThinking!==undefined?{enableThinking:true}:{}),signal:combined,onPromptProcessingProgress(progress,details){const now=performance.now()-began;if(start===null)start=now;if(progress>=1)end=now;cachedTokens=number(details.cachedTokenCount);}};
-  prediction=handle.respond([message],opts);
+  prediction=handle.respond([...chatPrefix,message],opts);
   const active=prediction;
   const consume=(async()=>{for await(const fragment of active){const content=fragment.content;if(!content)continue;const now=performance.now()-began;
    if(fragment.reasoningType==='reasoning'){thought+=content;timeline.record(now,'reasoning');}

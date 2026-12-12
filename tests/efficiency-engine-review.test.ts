@@ -39,7 +39,7 @@ test('selecting a benchmark resets inherited duration-based load',()=>{
 });
 test('planned counts follow arrival-rate and sustained scheduling rather than wave settings',()=>{
  const run=makeRun();run.status='completed';run.config.loadProfile='arrival-rate';run.config.durationSec=2;run.config.arrivalRatePerSecond=1.5;run.config.waves=10;run.config.concurrency=[2];
- run.samples=run.tests.flatMap(t=>Array.from({length:3},()=>({testId:t.id,modelKey:'fixture',concurrency:2,status:'completed',warmup:false,objective:{score:100},metrics:metrics({input_tokens:100,total_output_tokens:20},1,null,null,1),possibleTruncation:false} as Run['samples'][number])));
+ run.samples=run.tests.flatMap(t=>Array.from({length:3},(_,wave)=>({testId:t.id,modelKey:'fixture',concurrency:2,wave,slot:wave%2,status:'completed',warmup:false,objective:{score:100},metrics:metrics({input_tokens:100,total_output_tokens:20},1,null,null,1),possibleTruncation:false} as Run['samples'][number])));
  assert.equal(benchmarkRows(run)[0].expected,18);assert.equal(benchmarkRows(run)[0].provisional,false);
  run.config.loadProfile='sustained';assert.equal(benchmarkRows(run)[0].expected,null);assert.equal(benchmarkRows(run)[0].provisional,false);
  run.status='running';assert.equal(benchmarkRows(run)[0].provisional,true);

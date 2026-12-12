@@ -4,18 +4,22 @@ import emailData from './benchmark-data/berkeley-enron.json';
 import emailChallengeData from './benchmark-data/berkeley-enron-challenge.json';
 import infrastructureData from './benchmark-data/infrastructure.json';
 import efficiencyData from './benchmark-data/token-efficiency.json';
+import {scoringModes} from './benchmark-import';
 import {tokenEfficiency} from './token-efficiency';
 import {infrastructureId,balancedInfrastructureSelection,infrastructureMetrics} from './infrastructure';
 import {balancedEmailSelection,emailChallengeId} from './email-challenge';
+import {classificationMetrics,pairedClassification} from './classification';
 import {emailMetrics} from './email-classification';
 import type {Run, RunConfig, TestCase} from './types';
 import {mtpDepthText,autoMeasuredSteps,sweepSteps} from './mtp-sweep';
 
 export type BenchmarkSelection={packId:string;count:number;seed:number};
-export type BenchmarkMeta={packId:string;itemId:string;datasetHash:string;protocol:string};
-export type BenchmarkPack={id:string;source:string;datasetHash:string;protocol:string;originalCount:number;count:number;tests:TestCase[];name?:string;scoring?:string;instruction?:string;custom?:boolean;imported?:string;fileName?:string};
+export type BenchmarkMeta={packId:string;itemId:string;datasetHash:string;protocol:string;rawFileHash?:string};
+export type DatasetOrigin={repository?:string;revision?:string;subset?:string;split?:string};
+export type DatasetRecord=DatasetOrigin&{fileName:string;imported:string;rawFileHash?:string;mapping?:import('./benchmark-import').PackFields};
+export type BenchmarkPack={tracking?:DatasetRecord;id:string;source:string;datasetHash:string;protocol:string;originalCount:number;count:number;tests:TestCase[];name?:string;scoring?:string;instruction?:string;custom?:boolean;imported?:string;fileName?:string};
 // What a screen needs to describe a pack without carrying its questions across the process boundary.
-export type PackSummary={id:string;name:string;skill:string;meaning:string;limit:string;protocol:string;source:string;datasetHash:string;originalCount:number;count:number;custom:boolean;authored?:boolean};
+export type PackSummary={tracking?:DatasetRecord;id:string;name:string;skill:string;meaning:string;limit:string;protocol:string;source:string;datasetHash:string;originalCount:number;count:number;custom:boolean;authored?:boolean};
 export const builtInPacks=[...data,emailData,emailChallengeData,infrastructureData,efficiencyData] as unknown as BenchmarkPack[];
 export const benchmarkPacks=builtInPacks;
 export const benchmarkDescriptions:Record<string,{name:string;skill:string;meaning:string;limit:string;protocol:string}>={
@@ -54,7 +58,14 @@ export function selectBenchmark(selection:BenchmarkSelection,packs:BenchmarkPack
  if(pack.id==='token-efficiency')return balancedInfrastructureSelection(items,seed,selection.count);
  const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
  for(let i=items.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[items[i],items[j]]=[items[j],items[i]];}
- return structuredClone(items.slice(0,selection.count));
+ const selected=structuredClone(items.slice(0,selection.count));
+ if(pack.custom&&pack.scoring==='contains')for(const test of selected){
+  for(const rule of test.rules)if(rule.type==='contains'&&rule.id==='contains-answer'){
+   rule.id='whole-term-answer';rule.label='Answer appears as a whole term';
+   test.benchmark!.protocol='lmb-custom-v2; '+scoringModes.contains;
+  }
+ }
+ return selected;
 }
 export function benchmarkConfig(current:RunConfig,selection:BenchmarkSelection,packName:string):RunConfig{
  const challenge=selection.packId===emailChallengeId||selection.packId===infrastructureId;
@@ -63,7 +74,7 @@ export function benchmarkConfig(current:RunConfig,selection:BenchmarkSelection,p
 // A published pack has a hand-written explanation; an imported one is described from what was imported, so the
 // meaning panel never has to guess what your own questions measure.
 export function describePack(pack:BenchmarkPack):PackSummary{
- const shared={id:pack.id,source:pack.source,datasetHash:pack.datasetHash,originalCount:pack.originalCount,count:pack.count};
+ const shared={tracking:pack.tracking,id:pack.id,source:pack.source,datasetHash:pack.datasetHash,originalCount:pack.originalCount,count:pack.count};
  const published=benchmarkDescriptions[pack.id];
  if(published)return {...shared,...published,custom:false,...([infrastructureId,'token-efficiency'].includes(pack.id)?{authored:true}:{})};
  return {...shared,custom:true,name:pack.name||pack.id,skill:'Your own questions',
@@ -85,7 +96,11 @@ export const scoreBands=[
  {min:100,max:100,label:'100',title:'Every attempted response passed',text:'Every attempted response passed its checks. This describes the tested questions and settings, not every possible task.'}
 ];
 export function interpretScore(score:number|null){return score===null||!Number.isFinite(score)||score<0||score>100?null:[...scoreBands].reverse().find(b=>score>=b.min)??null;}
-export function benchmarkRows(run:Run){
+export function benchmarkPassed(sample:Run['samples'][number],strictTruncation=false){
+ return sample.status==='completed'&&sample.objective.score===100&&(!strictTruncation||!sample.possibleTruncation);
+}
+
+export function benchmarkRowsWithSamples(run:Run){
  const tests=run.tests.filter(t=>t.benchmark),ids=new Set(tests.map(t=>t.id));
  if(!tests.length)return [];
  // An MTP sweep runs the whole pack once per prediction depth, so a depth is a separate score
@@ -99,19 +114,91 @@ export function benchmarkRows(run:Run){
  };
  const source=run.config.reasoningComparison?effectiveReasoningSamples(run):run.samples;
  return run.config.modelKeys.flatMap(key=>settingsFor(key).flatMap(reasoningSetting=>steps.flatMap(step=>run.config.concurrency.map(concurrency=>{
-  const depth=step.depth;const samples=source.filter(s=>!s.warmup&&s.modelKey===key&&s.concurrency===concurrency&&(!reasoningSetting||s.reasoningSetting?.id===reasoningSetting.id)&&(s.mtpPMin??null)===(step.pMin??null)&&ids.has(s.testId)&&(depth===null||s.mtpTokens===depth));
+  const depth=step.depth;const observed=source.filter(s=>!s.warmup&&s.modelKey===key&&s.concurrency===concurrency&&(!reasoningSetting||s.reasoningSetting?.id===reasoningSetting.id)&&(s.mtpPMin??null)===(step.pMin??null)&&ids.has(s.testId)&&(depth===null||s.mtpTokens===depth));
   const infrastructure=tests.every(t=>t.benchmark?.packId===infrastructureId);
   const strictTruncation=!!run.config.reasoningComparison||infrastructure||tests.every(t=>t.benchmark?.packId==='token-efficiency');
-  const passed=samples.filter(s=>s.status==='completed'&&s.objective.score===100&&(!strictTruncation||!s.possibleTruncation)).length;
-  const failed=samples.filter(s=>s.status!=='completed').length;
   const durationBased=run.config.loadProfile==='sustained';
-  const expected=durationBased||run.config.reasoningComparison&&run.config.retryOf?null:run.config.loadProfile==='arrival-rate'?tests.length*Math.ceil((run.config.durationSec??30)*(run.config.arrivalRatePerSecond??1)):tests.length*run.config.waves*concurrency;
+  const expected=durationBased||run.config.retryOf?null:run.config.loadProfile==='arrival-rate'?tests.length*Math.ceil((run.config.durationSec??30)*(run.config.arrivalRatePerSecond??1)):tests.length*run.config.waves*concurrency;
+  // Keep the first recorded result for a slot. Retries in a separate run keep their own results.
+  const indexed=new Map<string,Run['samples'][number]>();
+  const arrivals=run.config.loadProfile==='arrival-rate';
+  let duplicates=0,unexpected=0;
+  for(const sample of observed){
+   const repeat=sample.reasoningRepeat??sample.wave;
+   const valid=Number.isInteger(repeat)&&Number.isInteger(sample.slot)&&repeat>=0&&sample.slot>=0;
+   const inPlan=expected===null|| (arrivals
+    ?repeat<expected/tests.length&&sample.slot===repeat%concurrency
+    :repeat<run.config.waves&&sample.slot<concurrency);
+   if(!valid||!inPlan){unexpected++;continue;}
+   const identity=JSON.stringify([sample.testId,repeat,arrivals?0:sample.slot]);
+   if(indexed.has(identity)){duplicates++;continue;}
+   indexed.set(identity,sample);
+  }
+  const samples=[...indexed.values()];
+  const missing=expected===null?null:expected-samples.length;
+  const uniqueQuestions=new Set(samples.map(s=>s.testId)).size;
+  const missingQuestions=run.config.retryOf?null:tests.length-uniqueQuestions;
+  const passed=samples.filter(sample=>benchmarkPassed(sample,strictTruncation)).length;
+  const failed=samples.filter(sample=>sample.status!=='completed').length;
   const score=samples.length?passed/samples.length*100:null;
+  const completeCoverage=!run.config.retryOf&&!(missing||missingQuestions||duplicates||unexpected);
+  const finalized=run.status==='completed'||run.status==='failed'&&expected!==null&&samples.length===expected;
   const classification=tests.every(t=>['berkeley-enron',emailChallengeId].includes(t.benchmark?.packId??''))?emailMetrics(run.config.reasoningComparison?samples.map(s=>s.possibleTruncation?{...s,status:'failed' as const}:s):samples,tests):undefined;
-  return {reasoningSetting,reasoningSettingLabel:reasoningSetting?settingLabel(reasoningSetting):undefined,efficiency:tokenEfficiency(samples,passed),infrastructure:infrastructure?infrastructureMetrics(samples,tests):undefined,pMin:step.pMin??null,key,concurrency,depth,mtp:mtpDepthText(depth)+(step.pMin===undefined?'':' · draft p-min '+step.pMin),passed,attempted:samples.length,expected,failed,score,classification,provisional:(!durationBased&&samples.length!==expected)||run.status!=='completed',truncated:samples.filter(s=>s.possibleTruncation).length,uniqueQuestions:new Set(samples.map(s=>s.testId)).size};
+  const rates=samples.flatMap(s=>s.status==='completed'&&s.metrics?.generationTps!=null?[s.metrics.generationTps]:[]);
+  const generationTps=rates.length?rates.reduce((sum,rate)=>sum+rate,0)/rates.length:null;
+  return {samples,strictTruncation,generationTps,reasoningSetting,reasoningSettingLabel:reasoningSetting?settingLabel(reasoningSetting):undefined,efficiency:tokenEfficiency(samples,passed),infrastructure:infrastructure?infrastructureMetrics(samples,tests):undefined,pMin:step.pMin??null,key,concurrency,depth,mtp:mtpDepthText(depth)+(step.pMin===undefined?'':' · draft p-min '+step.pMin),passed,attempted:samples.length,expected,failed,score,classification,labelMetrics:classificationMetrics(samples,tests),missing,missingQuestions,duplicates,unexpected,provisional:!completeCoverage||!finalized,truncated:samples.filter(s=>s.possibleTruncation).length,uniqueQuestions};
  }))));
 }
+export function benchmarkRows(run:Run){
+ return benchmarkRowsWithSamples(run).map(({samples,...row})=>row);
+}
+
+export function benchmarkPairs(run:Run,baselineKey=run.config.modelKeys[0]){
+ if(!run.tests.some(test=>test.classification)||(run.config.loadProfile??'waves')!=='waves')return [];
+ const rows=benchmarkRowsWithSamples(run);
+ return rows.filter(row=>row.key!==baselineKey).flatMap(candidate=>{
+  const base=rows.find(row=>row.key===baselineKey&&row.concurrency===candidate.concurrency
+   &&row.depth===candidate.depth&&row.pMin===candidate.pMin&&row.reasoningSetting?.id===candidate.reasoningSetting?.id);
+  if(!base||base.provisional||candidate.provisional||base.expected===null||candidate.expected===null)return [];
+  const paired=pairedClassification(base.samples,candidate.samples,sample=>benchmarkPassed(sample,true));
+  return paired?[{base:base.key,candidate:candidate.key,concurrency:candidate.concurrency,mtp:candidate.mtp,
+   setting:candidate.reasoningSettingLabel,settingId:candidate.reasoningSetting?.id,depth:candidate.depth,pMin:candidate.pMin,...paired}]:[];
+ });
+}
+
+type MeasuredRow=ReturnType<typeof benchmarkRowsWithSamples>[number];
+
+export function compareSavedRows(base:Run,left:MeasuredRow,other:Run,right:MeasuredRow){
+ if(!sameBenchmarkQuestions(base,other))return {issue:'Questions or scoring rules differ.'} as const;
+ if(base.config.retryOf||other.config.retryOf||left.provisional||right.provisional)return {issue:'Both measurements need complete full-set coverage.'} as const;
+ if((base.config.loadProfile??'waves')!=='waves'||(other.config.loadProfile??'waves')!=='waves')return {issue:'Paired comparisons require fixed waves.'} as const;
+ const settings=(run:Run,row:MeasuredRow)=>({
+  concurrency:row.concurrency,waves:run.config.waves,depth:row.depth,probability:row.pMin,
+  reasoning:row.reasoningSetting?.id??run.config.reasoning,temperature:run.config.temperature,
+  context:run.config.contextLength,'output cap':run.config.maxTokens,timeout:run.config.timeoutSec,
+  'truncation policy':row.strictTruncation,'reasoning limits':run.config.reasoningComparison?.unlimitedPolicy,
+ });
+ const a=settings(base,left),b=settings(other,right);
+ const changed=(Object.keys(a) as (keyof typeof a)[]).filter(key=>a[key]!==b[key]);
+ if(changed.length)return {issue:'Measurement settings differ: '+changed.join(', ')+'.'} as const;
+ const align=(run:Run,row:MeasuredRow)=>{
+  const tests=new Map(run.tests.filter(t=>t.benchmark).map(t=>[t.id,t.benchmark!.itemId]));
+  return row.samples.map(sample=>({...sample,testId:tests.get(sample.testId)!}));
+ };
+ const baseline=align(base,left),candidate=align(other,right);
+ const passed=(s:Run['samples'][number])=>benchmarkPassed(s,left.strictTruncation);
+ const paired=pairedClassification(baseline,candidate,passed);
+ if(!paired||paired.pairs!==baseline.length||paired.pairs!==candidate.length)return {issue:'The recorded attempts do not align.'} as const;
+ const slot=(s:Run['samples'][number])=>JSON.stringify([s.testId,s.reasoningRepeat??s.wave,s.slot]);
+ const bySlot=new Map(baseline.map(s=>[slot(s),s]));
+ const changes=candidate.flatMap(s=>{
+  const previous=bySlot.get(slot(s))!;
+  return passed(s)===passed(previous)?[]:[{item:s.testId,repeat:s.reasoningRepeat??s.wave,slot:s.slot,corrected:passed(s),before:previous.output||previous.status,after:s.output||s.status}];
+ });
+ return {paired,changes} as const;
+}
+
 export function sameBenchmarkQuestions(a:Run,b:Run){
- const signature=(r:Run)=>JSON.stringify(r.tests.filter(t=>t.benchmark).map(t=>[t.id,t.benchmark?.datasetHash,t.benchmark?.protocol,t.prompt,t.rules]).sort((x,y)=>String(x[0]).localeCompare(String(y[0]))));
+ const signature=(r:Run)=>JSON.stringify(r.tests.filter(t=>t.benchmark).map(t=>[t.benchmark!.itemId,t.benchmark!.protocol,t.prompt,t.chatPrefix??[],t.answerKey,t.rules,t.classification??null,t.rubric,t.category,t.imageDigest??t.image??null,t.allowCodeFence??false]).sort((x,y)=>String(x[0]).localeCompare(String(y[0]))));
  return a.tests.some(t=>t.benchmark)&&signature(a)===signature(b);
 }

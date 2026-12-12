@@ -63,6 +63,11 @@ export class Store {
  getRun(id:string):Run{const row=this.db.prepare('SELECT doc FROM runs WHERE id=?').get(id);if(!row)throw Error('Run not found');
   let doc:Run;try{doc=JSON.parse(String(row.doc));}catch{throw Error('That run is saved but unreadable; its record is damaged.');}
   return {...doc,samples:docs<Sample>(this.db.prepare('SELECT doc FROM samples WHERE run_id=? ORDER BY rowid').all(id) as {doc:unknown}[]),waves:docs<Wave>(this.db.prepare('SELECT doc FROM waves WHERE run_id=? ORDER BY rowid').all(id) as {doc:unknown}[])};}
+ historyVersions(){
+  return this.db.prepare(`SELECT id,json_extract(doc,'$.updated') AS updated,json_extract(doc,'$.status') AS status,
+   (SELECT COUNT(*) FROM samples WHERE samples.run_id=runs.id) AS sampleCount
+   FROM runs WHERE json_valid(doc) ORDER BY rowid DESC`).all() as {id:string;updated:string;status:string;sampleCount:number}[];
+ }
  list():RunSummary[]{const out:RunSummary[]=[];for(const r of this.db.prepare('SELECT runs.doc, (SELECT COUNT(*) FROM samples WHERE samples.run_id=runs.id) AS count FROM runs ORDER BY rowid DESC').all()){
   try{out.push({...JSON.parse(String(r.doc)),sampleCount:Number(r.count)});}catch{}}
   return out;}

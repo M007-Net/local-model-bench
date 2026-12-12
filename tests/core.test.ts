@@ -99,11 +99,12 @@ test('the snapshot handler sends public settings, never the decrypted token',()=
  assert.ok(!main.includes("handle('snapshot',()=>({settings:settings()"),'snapshot must not send the decrypted settings');
  assert.ok(/function publicSettings\(\)[^\n]*tokenConfigured:!!encryptedToken/.test(main),'publicSettings must report only whether a token exists');
 });
-test('only a run that is still moving is re-read from the database',()=>{
+test('only an active run is polled and saved changes trigger a fresh read',()=>{
  const ui=readFileSync(new URL('../src/main.tsx',import.meta.url),'utf8');
  assert.ok(ui.includes('const liveRun=!!progress&&progress.runId===runId;'),'liveness must be decided by the active run, not by the screen being open');
  assert.ok(ui.includes('update();if(!liveRun)return ()=>{alive=false;};const t=setInterval(update,2000)'),'a finished run must be read once, with no timer behind it');
- assert.ok(ui.includes('},[runId,liveRun]);'),'the effect must re-run when a run stops, so the final state is still read');
+ assert.ok(ui.includes('const runRevision=snap?.runs.find(saved=>saved.id===runId)?.updated;'));
+ assert.ok(ui.includes('},[runId,liveRun,runRevision,page]);'),'read the updated snapshot even if a fast run never rendered as active');
 });
 test('the window is denied every permission request',()=>{
  const main=readFileSync(new URL('../electron/main.ts',import.meta.url),'utf8');

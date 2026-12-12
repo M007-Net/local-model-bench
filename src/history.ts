@@ -28,6 +28,8 @@ const titled=(s:string)=>s?s[0].toUpperCase()+s.slice(1).toLowerCase():s;
 export function familyOf(architecture:string|undefined|null,modelKey:string|undefined|null){
  const arch=/^[A-Za-z]+/.exec(String(architecture??'').trim());
  if(arch)return titled(arch[0]);
+ const embedded=String(modelKey??'').match(/(?:^|[-_/])(gemma|qwen|llama|mistral|deepseek)(?=[-_.\d])/i);
+ if(embedded)return titled(embedded[1]);
  const key=/^[A-Za-z]+/.exec(String(modelKey??'').split('@')[0].trim());
  return key?titled(key[0]):unknownFacet;
 }
@@ -86,14 +88,14 @@ export const facetValue={
 } as const;
 export type FacetKey=keyof typeof facetValue;
 export const facetKeys=Object.keys(facetValue) as FacetKey[];
-export const facetLabels:Record<FacetKey,string>={families:'Model family',kinds:'Architecture',sizes:'Parameters',quantTiers:'Quantization tier',quants:'Exact quantization',concurrency:'Concurrent requests',promptSizes:'Prompt size',contextTargets:'Context target',loadProfiles:'Load profile',benchmarks:'Benchmark pack',mtp:'Native MTP',mtpDepth:'MTP depth',mtpPMin:'Draft p-min',vision:'Vision',reasoning:'Reasoning',statuses:'Run status',backends:'Inference engine'};
+export const facetLabels:Record<FacetKey,string>={families:'Model family',kinds:'Architecture',sizes:'Parameters',quantTiers:'Quantization tier',quants:'Exact quantization',concurrency:'Concurrent requests',promptSizes:'Prompt size',contextTargets:'Context target',loadProfiles:'Load profile',benchmarks:'Benchmark pack',mtp:'Native MTP',mtpDepth:'MTP depth',mtpPMin:'Draft p-min',vision:'Vision',reasoning:'Reasoning',statuses:'Run status',backends:'Engine / endpoint'};
 export const modelFacets:FacetKey[]=['families','kinds','sizes','quantTiers','quants'];
-export const conditionFacets:FacetKey[]=['backends','benchmarks','concurrency','promptSizes','contextTargets','loadProfiles','mtp','mtpDepth','mtpPMin','vision','reasoning','statuses'];
+export const conditionFacets:FacetKey[]=['backends','benchmarks','concurrency','promptSizes','contextTargets','loadProfiles','mtp','mtpDepth','vision','reasoning','statuses'];
 export const groupOptions={mtpSettings:'Model + MTP settings',none:'None (separate measurements)',model:'Model',family:'Model family',kind:'Dense vs MoE',size:'Parameters',sizeBucket:'Size range',quantTier:'Quantization tier',quantization:'Exact quantization',benchmark:'Benchmark pack',backend:'Inference engine'} as const;
 export type GroupBy=keyof typeof groupOptions;
 export const groupValue:Record<GroupBy,(r:HistoryRow)=>string>={mtpSettings:r=>`${r.modelKey} · ${mtpDepthText(rowDepth(r))}${r.mtp==='off'?'':` · p-min ${r.mtpPMin??'unknown'}`} · ${r.test} · C${r.concurrency} · ${r.backend} · context ${r.contextLength} · output ${r.requestedOutputLimitTokens} · T${r.temperature} · reasoning ${r.reasoning}`,none:r=>r.modelKey,model:r=>r.modelKey,family:r=>r.family,kind:r=>kindLabel(r.kind),size:r=>r.sizeLabel,sizeBucket:r=>r.sizeBucket,quantTier:r=>r.quantTier,quantization:r=>r.quantization||unknownFacet,benchmark:r=>r.benchmarkPack??ownTests,backend:r=>r.backend};
 export const mtpCohort=(r:HistoryRow)=>JSON.stringify([r.reasoningSettingId??null,r.modelKey,r.testId,r.concurrency,r.backendRef,r.contextLength,r.requestedOutputLimitTokens,r.temperature,r.reasoning,r.vision,r.cacheK??'unknown',r.cacheV??'unknown',r.flashAttention??'unknown',r.gpu??'unknown',r.loadProfile,r.contextTarget,r.cacheMode,r.inputTargetTokens]);
-export const sortOptions={label:'Name',runs:'Runs',requests:'Requests',generationTps:'Generation tok/s',estimatedPrefillTps:'Prefill tok/s',prefillCalibratedTps:'Prefill tok/s (calibrated)',throughput:'Total tok/s',medianMs:'Median latency',p95Ms:'p95 latency',failureRate:'Failure rate',objective:'Objective score',localJudge:'Local judge',gpuHotSpotMax:'GPU hot spot peak'} as const;
+export const sortOptions={label:'Name',runs:'Runs',requests:'Requests',generationTps:'Generation tok/s',estimatedPrefillTps:'Prefill tok/s',prefillCalibratedTps:'Prefill tok/s (calibrated)',ttftMs:'First token',throughput:'Total tok/s',medianMs:'Median latency',p95Ms:'p95 latency',failureRate:'Failure rate',objective:'Objective score',localJudge:'Local judge',gpuHotSpotMax:'GPU hot spot peak'} as const;
 export type SortKey=keyof typeof sortOptions;
 export type HistoryView={search:string;groupBy:GroupBy;sort:SortKey;descending:boolean}&Record<FacetKey,string[]>;
 const emptyFacets=()=>Object.fromEntries(facetKeys.map(k=>[k,[] as string[]])) as Record<FacetKey,string[]>;
@@ -102,7 +104,7 @@ export const defaultHistoryView:HistoryView={...emptyFacets(),search:'',groupBy:
 // An untouched facet means "all", so the overview starts by showing everything ever measured.
 export function matchesHistory(row:HistoryRow,view:HistoryView,ignore?:FacetKey){
  for(const key of facetKeys){
-  if(key===ignore)continue;
+  if(key==='mtpPMin'||key===ignore)continue;
   const chosen=view[key];
   if(chosen.length&&!chosen.includes(facetValue[key](row)))return false;
  }
@@ -201,7 +203,7 @@ const sortValue=(g:HistoryGroup,key:SortKey):number|string|null=>{
   case 'label':return g.label;
   case 'runs':return g.runs.length;
   case 'requests':return g.requests;
-  case 'generationTps':case 'estimatedPrefillTps':case 'prefillCalibratedTps':case 'throughput':return g[key]?.value??null;
+  case 'generationTps':case 'estimatedPrefillTps':case 'prefillCalibratedTps':case 'ttftMs':case 'throughput':return g[key]?.value??null;
   default:return g[key];
  }
 };
@@ -242,7 +244,7 @@ export function restoreHistoryView(value:unknown):HistoryView{
  if(!value||typeof value!=='object')return {...defaultHistoryView,...emptyFacets()};
  const v=value as Partial<HistoryView>;
  const list=(x:unknown)=>Array.isArray(x)?[...new Set(x.filter((s):s is string=>typeof s==='string'))].slice(0,64):[];
- const facets=Object.fromEntries(facetKeys.map(k=>[k,list(v[k])])) as Record<FacetKey,string[]>;
+ const facets=Object.fromEntries(facetKeys.map(k=>[k,k==="mtpPMin"?[]:list(v[k])])) as Record<FacetKey,string[]>;
  return {...facets,search:typeof v.search==='string'?v.search:'',
   groupBy:v.groupBy&&Object.hasOwn(groupOptions,v.groupBy)?v.groupBy:'model',
   sort:v.sort&&Object.hasOwn(sortOptions,v.sort)?v.sort:'generationTps',

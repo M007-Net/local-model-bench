@@ -14,7 +14,7 @@ export type ChartSpec={key:Metric|'scatter';title:string;unit:string;description
 export type XAxis='concurrency'|'mtpDepth'|'mtpPMin';
 export const xAxisLabels:Record<XAxis,string>={mtpPMin:'Minimum draft probability',concurrency:'Concurrent requests',mtpDepth:'Maximum predictions (0 = MTP off)'};
 // A row from a run that measured no depth sits at 0, which is where "MTP off" belongs anyway.
-export const xValueOf=(r:ChartRow,axis:XAxis):number=>axis==='mtpPMin'?(r.mtpPMin??0):axis==='mtpDepth'?(r.mtpDepth??0):r.concurrency;
+export const xValueOf=(r:Pick<ChartRow,'concurrency'|'mtpDepth'|'mtpPMin'>,axis:XAxis):number=>axis==='mtpPMin'?(r.mtpPMin??0):axis==='mtpDepth'?(r.mtpDepth??0):r.concurrency;
 // Which axis a run should open on, before anyone chooses. A run that swept depths at a single
 // concurrency level varied exactly one thing, and it is not concurrency: opening on that axis puts
 // every depth at the same x and hides the run's whole subject behind a stack of points.
@@ -33,23 +33,24 @@ export function chartSpecs(score:ScoreSource):ChartSpec[]{return [
 ];}
 const start=(label:string)=>`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 290" role="img" aria-label="${escapeHtml(label)}"><style>text{font:12px 'Segoe UI',sans-serif;fill:#aab9bf}.grid{stroke:#334149;stroke-dasharray:3 5}.point{cursor:help}</style>`;
 const empty=(label:string)=>`${start(label)}<text x="300" y="132" text-anchor="middle">No measurements available yet</text><text x="300" y="158" text-anchor="middle">Missing values are not plotted as zero.</text></svg>`;
-export function renderChart(rows:ChartRow[],spec:ChartSpec,score:ScoreSource='objective',xAxis:XAxis='concurrency',connectPoints=true):string{
+type PlotRow=Pick<ChartRow,'modelKey'|'concurrency'|'mtpDepth'|'mtpPMin'|'mtp'|'requests'|'failures'|'generationTps'|'reasoningSettingId'|'reasoningSettingLabel'|'bestObserved'|'runLabel'|'seriesId'>&Partial<Pick<ChartRow,Metric>>;
+export function renderChart(rows:PlotRow[],spec:ChartSpec,score:ScoreSource='objective',xAxis:XAxis='concurrency',connectPoints=true):string{
  const scatter=spec.key==='scatter';
- const val=(r:ChartRow):number|null=>{const n=scatter?r[score]:r[spec.key as Metric];return typeof n==='number'&&Number.isFinite(n)?n*(spec.scale??1):null;};
- const usable=rows.filter(r=>val(r)!==null&&(!scatter||r.generationTps!==null));
+ const val=(r:PlotRow):number|null=>{const n=scatter?r[score]:r[spec.key as Metric];return typeof n==='number'&&Number.isFinite(n)?n*(spec.scale??1):null;};
+ const usable=rows.filter(r=>val(r)!==null&&(!scatter||r.generationTps!=null));
  if(!usable.length)return empty(spec.title);
  const yMax=scatter?100:spec.fixedMax??Math.max(1,...usable.map(r=>val(r)!*1.08));
  const allXs=[...new Set(rows.map(r=>xValueOf(r,xAxis)))].sort((a,b)=>a-b);
  const xMin=scatter?0:Math.min(...allXs),xMax=scatter?Math.max(1,...usable.map(r=>r.generationTps!))*1.08:Math.max(...allXs);
  const x=(v:number)=>xMax===xMin?320:72+(v-xMin)/(xMax-xMin)*496;
  const y=(v:number)=>230-v/yMax*184;
- let svg=start(spec.title)+`<text x="72" y="20">${escapeHtml(scatter?scoreLabels[score]:spec.unit)}</text>`;
+ let svg=start(spec.title)+`<text x="72" y="20">${escapeHtml(spec.unit)}</text>`;
  for(const t of [0,.25,.5,.75,1])svg+=`<line class="grid" x1="72" x2="568" y1="${y(t*yMax)}" y2="${y(t*yMax)}"/><text x="60" y="${y(t*yMax)+4}" text-anchor="end">${fmt(t*yMax)}</text>`;
  // Limit labels to a readable subset without changing numeric axis spacing.
  const ticks=scatter?[0,.25,.5,.75,1].map(t=>t*xMax):allXs.filter((_,i)=>allXs.length<=8||i===allXs.length-1||i%Math.ceil(allXs.length/7)===0);
  for(const t of ticks)svg+=`<text x="${x(t)}" y="250" text-anchor="middle">${fmt(t)}</text>`;
  svg+=`<text x="320" y="278" text-anchor="middle">${scatter?'Generation tokens / second':xAxisLabels[xAxis]}</text>`;
- const seriesKey=(r:ChartRow)=>chartSeriesKey(r,xAxis);
+ const seriesKey=(r:PlotRow)=>chartSeriesKey(r,xAxis);
  const keys=[...new Set(rows.map(seriesKey))].sort();
  keys.forEach((key,i)=>{
   const rs=rows.filter(r=>seriesKey(r)===key).sort((a,b)=>xValueOf(a,xAxis)-xValueOf(b,xAxis)),color=colorFor(key);
@@ -61,10 +62,10 @@ export function renderChart(rows:ChartRow[],spec:ChartSpec,score:ScoreSource='ob
   }
  });return svg+'</svg>';
 }
-export function chartSeriesKey(r:ChartRow,axis:XAxis='concurrency'){
+export function chartSeriesKey(r:PlotRow,axis:XAxis='concurrency'){
  return (r.seriesId??r.modelKey)+(r.reasoningSettingId?' / '+(r.reasoningSettingLabel??r.reasoningSettingId):'')+(r.mtp==='off'?' / MTP off':(axis!=='mtpDepth'&&r.mtpDepth!=null?' / '+r.mtpDepth+' draft tokens':'')+(axis!=='mtpPMin'&&r.mtpPMin!=null?' / p-min '+r.mtpPMin:''));
 }
-export function legendHtml(rows:ChartRow[],axis:XAxis='concurrency'){return [...new Set(rows.map(r=>chartSeriesKey(r,axis)))].sort().map(key=>{const r=rows.find(r=>chartSeriesKey(r,axis)===key)!;const label=chartSeriesKey({...r,seriesId:undefined},axis);return `<span><i style="background:${colorFor(key)}"></i>${escapeHtml(label)}</span>`;}).join('');}
+export function legendHtml(rows:PlotRow[],axis:XAxis='concurrency'){return [...new Set(rows.map(r=>chartSeriesKey(r,axis)))].sort().map(key=>{const r=rows.find(r=>chartSeriesKey(r,axis)===key)!;const label=chartSeriesKey({...r,seriesId:undefined},axis);return `<span><i style="background:${colorFor(key)}"></i>${escapeHtml(label)}</span>`;}).join('');}
 
 export const gpuSeriesColors:Record<string,string>={tempHotSpot:'hsl(14, 78%, 68%)',tempCore:'hsl(192, 72%, 66%)',tempMemory:'hsl(276, 58%, 74%)',load:'hsl(152, 45%, 62%)'};
 // Temperatures and core load share one 0-100 axis: both are percentages of a comparable ceiling,

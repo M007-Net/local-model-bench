@@ -71,8 +71,18 @@ export function backendOf(run:{config?:{runtime?:string};environment?:Record<str
  }
  const listing=run.environment?.runtime;
  if(typeof listing==='string'&&listing.trim()){
-  const selected=parseRuntimes(listing).find(r=>r.selected);
+  const parsed=parseRuntimes(listing);
+  const selected=parsed.find(r=>r.selected)??(/^\S+@\S+$/.test(listing.trim())?parsed[0]:undefined);
   if(selected)return {label:runtimeLabel(selected.engine),ref:selected.ref,version:selected.version};
+ }
+ const provider=run.environment?.provider;
+ if(provider==='openai'||provider==='lmstudio'){
+  let label=provider==='lmstudio'?'LM Studio':'OpenAI-compatible';
+  try{
+   const endpoint=new URL(String(run.environment?.endpoint));
+   if(provider==='openai')label+=' ('+endpoint.host+')';
+  }catch{}
+  return {label,ref:null,version:null};
  }
  return {label:unknownBackend,ref:null,version:null};
 }

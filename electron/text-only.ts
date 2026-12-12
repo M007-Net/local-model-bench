@@ -74,7 +74,11 @@ export function createTextOnly(plan:TwinPlan):string{
    // linkSync, never copyFileSync: a twin has to share the original's bytes, and failing
    // loudly on a volume that cannot hard link is better than silently writing another 17 GB.
    try{linkSync(file.from,file.to);}
-   catch(e){throw Error(`A hard link could not be made for ${path.basename(file.from)} (${(e as Error).message}). This needs the model folder to be on an NTFS volume. Nothing was changed.`);}
+   catch(e){
+    const code=(e as NodeJS.ErrnoException).code;
+    const cause=code==='EPERM'||code==='EACCES'?'Permission to create the link was denied.':'Both files must be on the same volume and its filesystem must support hard links.';
+    throw Error(`A hard link could not be made for ${path.basename(file.from)} (${code??(e as Error).message}). ${cause}`);
+   }
   }
   writeFileSync(path.join(plan.folder,MARKER),JSON.stringify({createdBy:'local-model-bench',source:plan.sourceDir,sourceKey:plan.key,created:new Date().toISOString(),
    note:'Every .gguf here is a hard link to the folder named in "source" and uses no extra disk space. Deleting this folder removes the links only; the model itself is untouched.',
