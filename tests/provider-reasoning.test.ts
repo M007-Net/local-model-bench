@@ -168,3 +168,18 @@ test('unbounded SDK requests disable both caps, shift context and remain cancell
  assert.equal(options.maxTokens,false);assert.equal(options.reasoningBudget,false);assert.equal(options.contextOverflowPolicy,'truncateMiddle');
  assert.equal(result.status,'cancelled');assert.equal(cancelled,1);
 });
+
+test('installed SDK validates reasoning requests and callbacks before transport',async t=>{
+ const client=reasoningSdk.create({...defaultSettings,baseUrl:'http://127.0.0.1:1234'});
+ try{
+  const model=client.llm.createDynamicHandle('offline-test');
+  // Stop at the SDK transport boundary, after its real option and chat schemas.
+  const stop=Error('validated');
+  t.mock.method(model as any,'internalPredict',()=>{throw stop;});
+  assert.throws(()=>model.respond([{role:'user',content:'hello'}],{
+   reasoningBudget:2000,maxTokens:4096,temperature:0,signal:new AbortController().signal,
+   onPromptProcessingProgress(){},
+  }),error=>error===stop);
+  assert.throws(()=>model.respond('hello',{temperature:'invalid' as any}),/temperature|opts/);
+ }finally{await client[Symbol.asyncDispose]();}
+});

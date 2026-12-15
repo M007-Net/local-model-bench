@@ -2,6 +2,7 @@ FROM node:24-bookworm-slim AS build
 WORKDIR /app
 ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
 COPY package.json package-lock.json ./
+COPY scripts/sdk-zod.mjs ./scripts/
 RUN npm ci
 COPY . .
 RUN npm run build:web

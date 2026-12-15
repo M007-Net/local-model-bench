@@ -19,7 +19,7 @@
   "type": "module",
   "main": "dist-electron/main.cjs",
   "dependencies": {
-    "@lmstudio/sdk": "^2.0.0",
+    "@lmstudio/sdk": "2.0.0",
     "lucide-react": "^0.468.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
@@ -33,6 +33,7 @@
     "local-ai"
   ],
   "scripts": {
+    "postinstall": "node scripts/sdk-zod.mjs",
     "benchmark:efficiency:prepare": "node scripts/prepare-token-efficiency.mjs",
     "qa:efficiency": "node --import tsx scripts/qa-efficiency.mjs",
     "qa:efficiency:web": "node --import tsx scripts/qa-efficiency-web.mjs",
@@ -125,5 +126,10 @@
       "syncDesktopName": true
     }
   },
-  "desktopName": "local-model-bench.desktop"
+  "desktopName": "local-model-bench.desktop",
+  "overrides": {
+    "@lmstudio/sdk": {
+      "zod": "4.6.7"
+    }
+  }
 }
