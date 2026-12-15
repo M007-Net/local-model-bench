@@ -68,8 +68,8 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^5.0.0",
-    "electron": "44.3.0",
-    "electron-builder": "26.15.3",
+    "electron": "44.12.2",
+    "electron-builder": "26.18.0",
     "esbuild": "^0.25.0",
     "playwright": "^1.55.0",
     "tsx": "^4.20.0",
@@ -128,8 +128,15 @@
   },
   "desktopName": "local-model-bench.desktop",
   "overrides": {
+    "@electron/asar": "4.3.4",
+    "@electron/universal": "3.0.6",
+    "minimatch@>=7 <11.0.8": "11.0.13",
+    "tar@7": "8.1.8",
     "@lmstudio/sdk": {
       "zod": "4.6.7"
+    },
+    "temp": {
+      "rimraf": "6.1.5"
     }
   }
 }
