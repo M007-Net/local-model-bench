@@ -13,8 +13,41 @@ import {emailMetrics} from './email-classification';
 import type {Run, RunConfig, TestCase} from './types';
 import {mtpDepthText,autoMeasuredSteps,sweepSteps} from './mtp-sweep';
 
-export type BenchmarkSelection={packId:string;count:number;seed:number};
-export type BenchmarkMeta={packId:string;itemId:string;datasetHash:string;protocol:string;rawFileHash?:string};
+type Choice={packId:string;count:number;seed:number};
+export type BenchmarkSelection=Choice & {additional?:Choice[]};
+export function choices({packId,count,seed,additional=[]}:BenchmarkSelection){
+ return [{packId,count,seed},...additional];
+}
+export function packRuns(run:Run):Run[]{
+ const ids=[...new Set(run.tests.flatMap(t=>t.benchmark?[t.benchmark.packId]:[]))];
+ if(ids.length<=1)return [run];
+ return ids.map(id=>{
+  const tests=run.tests.filter(t=>t.benchmark?.packId===id);
+  const keys=new Set(tests.map(t=>t.id));
+  const benchmark=run.config.benchmark&&choices(run.config.benchmark).find(c=>c.packId===id);
+  return {...run,tests,config:{...run.config,benchmark},datasetRecord:tests[0].benchmark?.tracking,
+   samples:run.samples.filter(s=>keys.has(s.testId)),waves:run.waves.filter(w=>keys.has(w.testId))};
+ });
+}
+export function isOmniscience(name:string){
+ return /aa[ _-]+omniscience/i.test(name);
+}
+export function localAA(samples:Run['samples'],tests:TestCase[]){
+ const keys=new Map(tests.map(t=>[t.id,t.answerKey]));
+ const normalize=(s:string)=>s.normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
+ let correct=0,wrong=0,abstained=0,invalid=0;
+ for(const s of samples){
+  if(s.warmup||!keys.has(s.testId))continue;
+  const answer=normalize(s.output??'');
+  if(s.status!=='completed'||s.possibleTruncation||!answer)invalid++;
+  else if(answer===normalize(keys.get(s.testId)!))correct++;
+  else if(/^(unknown|i don['’]t know|i do not know)[.!]?$/.test(answer))abstained++;
+  else wrong++;
+ }
+ const n=correct+wrong+abstained;
+ return {correct,wrong,abstained,invalid,index:n&&!invalid?100*(correct-wrong)/n:null};
+}
+export type BenchmarkMeta={tracking?:DatasetRecord;packId:string;itemId:string;datasetHash:string;protocol:string;rawFileHash?:string};
 export type DatasetOrigin={repository?:string;revision?:string;subset?:string;split?:string};
 export type DatasetRecord=DatasetOrigin&{fileName:string;imported:string;rawFileHash?:string;mapping?:import('./benchmark-import').PackFields};
 export type BenchmarkPack={tracking?:DatasetRecord;id:string;source:string;datasetHash:string;protocol:string;originalCount:number;count:number;tests:TestCase[];name?:string;scoring?:string;instruction?:string;custom?:boolean;imported?:string;fileName?:string};
@@ -43,6 +76,14 @@ export function describeMeta(meta:BenchmarkMeta,fallbackName?:string){
   protocol:meta.protocol||'Imported questions, scored locally.'};
 }
 export function validateBenchmark(selection:BenchmarkSelection,packs:BenchmarkPack[]=builtInPacks):BenchmarkPack{
+ if(selection?.additional!==undefined){
+  if(!Array.isArray(selection.additional)||selection.additional.length>=packs.length)throw Error('Invalid benchmark list.');
+  const seen=new Set([selection.packId]);
+  for(const other of selection.additional){
+   if(!other||'additional' in other||seen.has(other.packId))throw Error('Choose each benchmark once.');
+   validateBenchmark(other,packs);seen.add(other.packId);
+  }
+ }
  const pack=packs.find(p=>p.id===selection?.packId);
  if(!pack)throw Error('Choose an available benchmark pack.');
  if(!Number.isInteger(selection.count)||selection.count<1||selection.count>pack.count)throw Error(`Choose between 1 and ${pack.count} questions.`);
@@ -53,12 +94,20 @@ export function validateBenchmark(selection:BenchmarkSelection,packs:BenchmarkPa
 // item IDs, and a larger run with the same seed includes the smaller run's items.
 export function selectBenchmark(selection:BenchmarkSelection,packs:BenchmarkPack[]=builtInPacks):TestCase[]{
  const pack=validateBenchmark(selection,packs),items=[...pack.tests];let seed=selection.seed>>>0;
+ if(selection.additional?.length)return choices(selection).flatMap(c=>selectBenchmark(c,packs));
  if(pack.id===emailChallengeId)return balancedEmailSelection(items,seed,selection.count);
  if(pack.id===infrastructureId)return balancedInfrastructureSelection(items,seed,selection.count);
  if(pack.id==='token-efficiency')return balancedInfrastructureSelection(items,seed,selection.count);
  const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
  for(let i=items.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[items[i],items[j]]=[items[j],items[i]];}
  const selected=structuredClone(items.slice(0,selection.count));
+ if(pack.custom)for(const test of selected){
+  if(pack.tracking&&test.benchmark)test.benchmark.tracking=structuredClone(pack.tracking);
+  if(test.benchmark&&isOmniscience(pack.name??'')&&test.rules[0]?.id==='exact-answer'&&!test.prompt.includes('reply UNKNOWN')){
+   test.prompt+='\nIf unsure, reply UNKNOWN.';
+   test.benchmark!.protocol+='; local AA abstention prompt v1';
+  }
+ }
  if(pack.custom&&pack.scoring==='contains')for(const test of selected){
   for(const rule of test.rules)if(rule.type==='contains'&&rule.id==='contains-answer'){
    rule.id='whole-term-answer';rule.label='Answer appears as a whole term';
@@ -146,7 +195,8 @@ export function benchmarkRowsWithSamples(run:Run){
   const classification=tests.every(t=>['berkeley-enron',emailChallengeId].includes(t.benchmark?.packId??''))?emailMetrics(run.config.reasoningComparison?samples.map(s=>s.possibleTruncation?{...s,status:'failed' as const}:s):samples,tests):undefined;
   const rates=samples.flatMap(s=>s.status==='completed'&&s.metrics?.generationTps!=null?[s.metrics.generationTps]:[]);
   const generationTps=rates.length?rates.reduce((sum,rate)=>sum+rate,0)/rates.length:null;
-  return {samples,strictTruncation,generationTps,reasoningSetting,reasoningSettingLabel:reasoningSetting?settingLabel(reasoningSetting):undefined,efficiency:tokenEfficiency(samples,passed),infrastructure:infrastructure?infrastructureMetrics(samples,tests):undefined,pMin:step.pMin??null,key,concurrency,depth,mtp:mtpDepthText(depth)+(step.pMin===undefined?'':' · draft p-min '+step.pMin),passed,attempted:samples.length,expected,failed,score,classification,labelMetrics:classificationMetrics(samples,tests),missing,missingQuestions,duplicates,unexpected,provisional:!completeCoverage||!finalized,truncated:samples.filter(s=>s.possibleTruncation).length,uniqueQuestions};
+  const aa=tests.every(t=>isOmniscience(t.name)&&t.rules[0]?.id==='exact-answer')?localAA(samples,tests):undefined;
+  return {samples,aa:aa&&(!finalized||!completeCoverage)?{...aa,index:null}:aa,strictTruncation,generationTps,reasoningSetting,reasoningSettingLabel:reasoningSetting?settingLabel(reasoningSetting):undefined,efficiency:tokenEfficiency(samples,passed),infrastructure:infrastructure?infrastructureMetrics(samples,tests):undefined,pMin:step.pMin??null,key,concurrency,depth,mtp:mtpDepthText(depth)+(step.pMin===undefined?'':' · draft p-min '+step.pMin),passed,attempted:samples.length,expected,failed,score,classification,labelMetrics:classificationMetrics(samples,tests),missing,missingQuestions,duplicates,unexpected,provisional:!completeCoverage||!finalized,truncated:samples.filter(s=>s.possibleTruncation).length,uniqueQuestions};
  }))));
 }
 export function benchmarkRows(run:Run){

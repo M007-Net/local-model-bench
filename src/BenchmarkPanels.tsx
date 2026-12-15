@@ -2,7 +2,7 @@ import React,{useEffect,useMemo,useState} from 'react';
 import {Trash2,Upload} from 'lucide-react';
 import type {Run,RunSummary} from './types';
 
-import {benchmarkPairs,benchmarkRows,benchmarkRowsWithSamples,compareSavedRows,describeMeta,interpretScore,sameBenchmarkQuestions,scoreBands,summaryFor,type BenchmarkSelection,type PackSummary} from './benchmarks';
+import {packRuns,benchmarkPairs,benchmarkRows,benchmarkRowsWithSamples,compareSavedRows,describeMeta,interpretScore,sameBenchmarkQuestions,scoreBands,summaryFor,type BenchmarkSelection,type PackSummary} from './benchmarks';
 import {DatasetImport} from './DatasetImport';
 function Meaning({pack,score=null}:{pack:PackSummary;score?:number|null}){
  const band=interpretScore(score);
@@ -110,7 +110,37 @@ function ResultDetails({run,rows,baselineKey}:{run:Run;rows:BenchRow[];baselineK
 }
 
 export function BenchmarkResults({run,savedRuns,packs,baselineKey}:{run:Run;savedRuns:RunSummary[];packs:PackSummary[];baselineKey?:string}){
- return <BenchmarkDashboard key={run.id} run={run} savedRuns={savedRuns} packs={packs} baselineKey={baselineKey}/>;
+ const parts=useMemo(()=>packRuns(run),[run]);
+ const [selected,setSelected]=useState('');
+ const [sort,setSort]=useState<'score'|'generationTps'>('score');
+ const active=parts.find(p=>p.tests.some(t=>t.benchmark?.packId===selected))??parts[0];
+ const id=active.tests.find(t=>t.benchmark)?.benchmark?.packId;
+ const name=(part:Run)=>{
+  const t=part.tests.find(t=>t.benchmark);
+  return packs.find(p=>p.id===t?.benchmark?.packId)?.name??t?.name.split(' · ')[0]??'Dataset';
+ };
+ return <>
+ <section className="panel"><div className="section-heading"><h2>Model comparison</h2>
+ <select aria-label="Rank models by" value={sort} onChange={e=>setSort(e.target.value==='score'?'score':'generationTps')}><option value="score">Accuracy first</option><option value="generationTps">Speed first</option></select></div>
+ <p className="hint">Compare models at the same settings. Speed is mean reported generation on these questions. * Incomplete or provisional result.</p>
+ {parts.map(part=>{
+  const rows=benchmarkRowsWithSamples(part),aa=rows.some(r=>r.aa);
+  const packId=part.tests.find(t=>t.benchmark)!.benchmark!.packId;
+  return <div key={packId} style={{overflowX:'auto'}}><h3>{name(part)}</h3>
+   <table><thead><tr><th>Model</th><th>Settings</th><th>Passed</th><th>Accuracy</th><th>tok/s</th><th>Failures</th>{aa&&<><th>Local index</th><th>Correct / wrong / abstained / invalid</th></>}</tr></thead>
+   <tbody>{rows.sort((a,b)=>pointKey(a).localeCompare(pointKey(b))||(b[sort]??-1)-(a[sort]??-1)).map(r=>
+    <tr key={r.key+pointKey(r)}><td style={{whiteSpace:'normal',overflowWrap:'anywhere',minWidth:160}}>{r.key}</td><td>{pointName(r)}</td><td>{r.passed}/{r.attempted}</td><td>{numberText(r.score,'%')}{r.provisional?' *':''}</td><td>{numberText(r.generationTps)}</td><td>{r.failed}</td>
+    {r.aa&&<><td>{numberText(r.provisional?null:r.aa.index)}</td><td>{[r.aa.correct,r.aa.wrong,r.aa.abstained,r.aa.invalid].join(' / ')}</td></>}</tr>)}</tbody></table>
+   {aa&&<p className="hint">Accuracy uses the original exact check. Local AA index = 100 × (correct − wrong) / attempts, ignoring case and whitespace differences. UNKNOWN and “I don’t know” earn zero. Invalid responses suppress the index. This local check cannot judge paraphrases or reproduce official scores. Older prompts may omit the abstention option.</p>}
+  </div>;
+ })}
+ </section>
+ {parts.length>1&&<div className="button-row">{parts.map(part=>{
+  const key=part.tests[0].benchmark!.packId;
+  return <button key={key} className={key===id?'chosen':''} onClick={()=>setSelected(key)}>{name(part)} details</button>;
+ })}</div>}
+ <BenchmarkDashboard key={run.id+id} run={active} savedRuns={savedRuns} packs={packs} baselineKey={baselineKey}/>
+ </>;
 }
 
 type MeasuredGroup={run:Run;rows:ReturnType<typeof benchmarkRowsWithSamples>};
@@ -151,7 +181,7 @@ function BenchmarkDashboard({run,savedRuns,packs,baselineKey}:{run:Run;savedRuns
   setLoading(ids.length>0);
   if(ids.length)Promise.allSettled(ids.map(id=>window.bench.getRun(id))).then(values=>{
    if(!current)return;
-   setSaved(values.flatMap(result=>result.status==='fulfilled'?[result.value]:[]));
+   setSaved(values.flatMap(result=>result.status==='fulfilled'?[packRuns(result.value).find(part=>part.tests.some(t=>t.benchmark?.packId===meta?.packId))??packRuns(result.value)[0]]:[]));
    if(values.some(result=>result.status==='rejected'))setError('A saved run could not be loaded.');
    setLoading(false);
   });
@@ -172,7 +202,7 @@ function BenchmarkDashboard({run,savedRuns,packs,baselineKey}:{run:Run;savedRuns
  if(!meta)return null;
  const pack=packs.find(p=>p.id===meta.packId)??{...summaryFor(meta.packId,packs),...describeMeta(meta,benchmark?.name),datasetHash:meta.datasetHash};
  const differentQuestions=saved.some(other=>!sameBenchmarkQuestions(run,other));
- const candidates=savedRuns.filter(r=>r.id!==run.id&&r.tests.some(t=>t.benchmark));
+ const candidates=savedRuns.filter(r=>r.id!==run.id&&r.tests.some(t=>t.benchmark?.packId===meta.packId));
  return <section className="bench-dashboard" aria-label="Benchmark dashboard">
   <div className="bench-dash-header"><div><h2>{pack.name} results</h2><p>{run.tests.filter(test=>test.benchmark).length.toLocaleString()} questions · {run.config.modelKeys.length} model{run.config.modelKeys.length===1?'':'s'}</p></div>
    {points.size>1&&<label className="field"><span>Measurement settings</span><select aria-label="Measurement settings" value={active} onChange={e=>setPoint(e.target.value)}>

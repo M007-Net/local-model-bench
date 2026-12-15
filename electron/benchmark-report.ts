@@ -23,7 +23,10 @@ function classificationReport(run:Run){
  return [...scores,...pairs].map(line=>'\n\n'+line).join('');
 }
 
-export function benchmarkReport(run:Run){
+import {packRuns} from '../src/benchmarks';
+export function benchmarkReport(run:Run):string{
+ const parts=packRuns(run);
+ if(parts.length>1)return parts.map(benchmarkReport).join('\n\n');
  const test=run.tests.find(t=>t.benchmark);const meta=test?.benchmark;if(!meta)return '';
  // An imported pack names its tests "<pack> · <item id>", so the part before the first
  // separator is the pack's own name - the only copy of it a saved run still holds.

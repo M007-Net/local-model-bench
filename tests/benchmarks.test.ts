@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {benchmarkPacks,selectBenchmark,benchmarkConfig,benchmarkRows,sameBenchmarkQuestions,interpretScore,describeMeta} from '../src/benchmarks';
+import {localAA,packRuns,benchmarkPacks,selectBenchmark,benchmarkConfig,benchmarkRows,sameBenchmarkQuestions,interpretScore,describeMeta} from '../src/benchmarks';
 import {benchmarkReport} from '../electron/benchmark-report';
 import {chartReport} from '../electron/chart-report';
 import {exportText} from '../electron/export';
@@ -78,4 +78,23 @@ test('instruction keywords are matched literally, so a pattern cannot hang the g
  assert.equal(checkInstruction('say (a+)+$ here',{kind:'keywords:existence',args:{keywords:['(a+)+$']}}),true);
  assert.ok(Date.now()-started<1000,'matching must not backtrack');
  assert.throws(()=>checkInstruction(value,{kind:'keywords:existence',args:{keywords:[]}}),/non-empty list/);
+});
+
+test('multi-pack selections validate every pack and partition the report',()=>{
+ const first={packId:'gsm8k',count:2,seed:42},second={packId:'ifeval',count:3,seed:42};
+ const selection={...first,additional:[second]};
+ const tests=selectBenchmark(selection);
+ assert.deepEqual(tests,[...selectBenchmark(first),...selectBenchmark(second)]);
+ assert.throws(()=>selectBenchmark({...first,additional:[first]}));
+ assert.throws(()=>selectBenchmark({...first,additional:[{...second,count:999}]}));
+ const run:Run={id:'multi',created:'now',updated:'now',status:'completed',config:benchmarkConfig({...defaultConfig,modelKeys:['a','b']},selection,'suite'),tests,modelInfo:{},environment:{},logs:[],samples:[],waves:[]};
+ assert.deepEqual(packRuns(run).map(part=>benchmarkRows(part).map(r=>r.expected)),[[2,2],[3,3]]);
+ assert.match(benchmarkReport(run),/GSM8K[\s\S]+IFEval/);
+});
+test('local AA distinguishes abstentions, wrong answers and invalid responses',()=>{
+ const tests=[{id:'q',answerKey:'New York'}] as Run['tests'];
+ const samples=['NEW  York','unknown','York','New York'].map(output=>({testId:'q',status:'completed',output})) as Run['samples'];
+ assert.deepEqual(localAA(samples,tests),{correct:2,wrong:1,abstained:1,invalid:0,index:25});
+ samples[0].possibleTruncation=true;
+ assert.equal(localAA(samples,tests).index,null);
 });
