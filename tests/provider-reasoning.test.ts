@@ -89,10 +89,24 @@ test('unsupported loaded SDK controls fail before generating and rejected reques
  const rejected=await infer(defaultSettings,'owned-instance','Q',32768,0,'default',new AbortController().signal,undefined,{id:'2000',kind:'budget',tokens:2000});
  assert.equal(rejected.status,'failed');assert.match(rejected.error!,/Unsupported budget/);assert.equal(rejected.reasoningControl?.confirmation,'requested');
 });
+// AbortSignal.timeout uses an unref'ed timer. Model the live SDK connection
+// and fail explicitly if its cancellation never arrives.
+function waitForAbort(signal:AbortSignal){
+ return new Promise<void>((resolve,reject)=>{
+  if(signal.aborted)return resolve();
+  const done=()=>{clearTimeout(deadline);resolve();};
+  const deadline=setTimeout(()=>{
+   signal.removeEventListener('abort',done);
+   reject(Error('SDK mock did not receive abort'));
+  },5000);
+  signal.addEventListener('abort',done,{once:true});
+ });
+}
+
 test('SDK cancellation and timeout preserve partial output and cancel only their prediction',async t=>{
  t.mock.method(globalThis,'fetch',async()=>Response.json({models:[model]}));
  let cancelled=0,disposed=0;
- const handle={getBasePredictionConfig:async()=>config,respond(_chat:any,options:any){return {async *[Symbol.asyncIterator](){yield {content:'partial thought',reasoningType:'reasoning',tokensCount:5};await new Promise<void>(resolve=>options.signal.addEventListener('abort',()=>resolve(),{once:true}));},async result(){throw Error('Aborted');},async cancel(){cancelled++;}};}};
+ const handle={getBasePredictionConfig:async()=>config,respond(_chat:any,options:any){return {async *[Symbol.asyncIterator](){yield {content:'partial thought',reasoningType:'reasoning',tokensCount:5};await waitForAbort(options.signal);},async result(){throw Error('Aborted');},async cancel(){cancelled++;}};}};
  t.mock.method(reasoningSdk,'create',()=>fakeClient(handle,async()=>{disposed++;}));
  const controller=new AbortController();setTimeout(()=>controller.abort(),10);
  const result=await infer(defaultSettings,'owned-instance','Q',32768,0,'default',controller.signal,undefined,{id:'2000',kind:'budget',tokens:2000});
@@ -147,7 +161,7 @@ test('SDK client shutdown has a bounded wait and cannot hold a completed result 
 test('unbounded SDK requests disable both caps, shift context and remain cancellable without a timer',async t=>{
  t.mock.method(globalThis,'fetch',async()=>Response.json({models:[model]}));
  let options:any,cancelled=0;
- const handle={getBasePredictionConfig:async()=>config,respond(_chat:any,opts:any){options=opts;return {async *[Symbol.asyncIterator](){yield {content:'thought',reasoningType:'reasoning'};await new Promise<void>(resolve=>opts.signal.addEventListener('abort',()=>resolve(),{once:true}));},async result(){throw Error('Aborted');},async cancel(){cancelled++;}};}};
+ const handle={getBasePredictionConfig:async()=>config,respond(_chat:any,opts:any){options=opts;return {async *[Symbol.asyncIterator](){yield {content:'thought',reasoningType:'reasoning'};await waitForAbort(opts.signal);},async result(){throw Error('Aborted');},async cancel(){cancelled++;}};}};
  t.mock.method(reasoningSdk,'create',()=>fakeClient(handle));
  const abort=new AbortController();setTimeout(()=>abort.abort(),50);
  const result=await infer({...defaultSettings,timeoutSec:0},'owned-instance','Q',0,0,'default',abort.signal,undefined,{id:'unlimited',kind:'unlimited'});
